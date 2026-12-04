@@ -26,7 +26,7 @@ pev2 (Dalibo, PostgreSQL license) and explain.depesz.com are the references for 
 
 ### extract.py
 
-The `extract.py` script of Erik Darling's `sqlserver-query-plans` plugin (MIT, https://github.com/erikdarlingdata/claude-plugins, version 1.5.4 installed locally) computes per-operator self time on SQL Server plans, including the parallel and batch mode cases. It is the behavioral reference for section 8.1.
+The `extract.py` script of Erik Darling's `sqlserver-query-plans` plugin (MIT, https://github.com/erikdarlingdata/claude-plugins, version 1.6.1 installed locally) computes per-operator self time on SQL Server plans, including the parallel and batch mode cases. It was the starting point of section 8.1 and remains the reference on serial plans; above an exchange it is wrong in the case described in section 8.1.4.
 
 ## 3. Goals
 
@@ -92,7 +92,7 @@ Decided with Rudi on December 4, 2026.
 | Layout | fixed resizable panels; dockable floating tabs like Plan Explorer | fixed resizable panels, horizontal or vertical arrangement, sizes remembered |
 | Several plans | one plan per browser tab; a plan list kept by the server | a plan list in a sidebar |
 | Plan input | command line; drag and drop; paste XML; watched folder | command line, drag and drop (and an Open button), watched folder. Pasting XML was not chosen |
-| Tabs in version 1 | | all of Plan Explorer's file-based tabs, plus analysis rules (section 9.4) |
+| Tabs in version 1 | | all of Plan Explorer's file-based tabs (Wait Stats inside the Overview), plus analysis rules (section 10) |
 | Text and JSON output | | in version 1 |
 | SQL Auditor | importable Go package; nothing | importable Go package for parsing and computation |
 | Name | | sql-plan-analyzer |
@@ -104,37 +104,77 @@ This is the core of the tool, and the part where a mistake gives numbers that ar
 
 ### 8.1 SQL Server self time
 
-Port the algorithm of `extract.py` (version 1.5.4, functions `own_elapsed_ms`, `own_cpu_ms` and their helpers) to Go, citing the source and its MIT license in the code. Summary of its rules, to be checked against the code, which is authoritative:
+These rules are this project's own. They started from `extract.py` (MIT, version 1.6.1 since December 4, 2026), which is cited in the Go code for the parts taken from it; section 8.1.4 says where it is wrong. The rules below fix that case, and section 13 says how they are validated.
 
-- Per node, from `RunTimeCountersPerThread`: rows, rows read, executions, CPU and logical reads are summed over threads. Elapsed is the maximum over working threads. In a parallel plan thread 0 is the coordinator and is excluded when other threads exist; in a serial plan the single thread 0 is the worker.
-- Row mode: times are cumulative, self = node minus what its children contribute.
-- Batch mode: times are standalone, self = node.
-- What a child contributes: a batch child contributes the sum of its contiguous batch zone (stopping at exchanges); a pass-through child without runtime counters (Compute Scalar) is looked through to its descendants; an exchange contributes its dominant branch.
-- Parallel nodes: subtract within a thread, never across threads, then take the slowest thread.
-- Exchanges (`Parallelism`): self time computed from worker threads only, and flagged as unreliable in every view. They are never ranked first in Top Operations without that flag being visible.
-- Self CPU follows the same rules as elapsed.
-- In a parallel plan the sum of self times can exceed the statement duration. That is shown as is, with a note, never corrected.
-- Rows per execution = `ActualRows` / `ActualExecutions`. `EstimateRows` is already per execution. The two are compared, never the total actual against the estimate. The estimate-to-actual ratio is shown as a factor in both directions (10x over, 10x under).
-- Measured cost: on a plan with operator times, each operator's measured share of the statement, on a basis chosen by the reader as in Plan Explorer: CPU (self CPU share), I/O (share of logical and physical reads), or CPU and I/O (the mean of the two shares, my call for the combination). It is shown as "actual %" next to the plan's "estimated %" wherever a cost appears: diagram labels and color scale, Top Operations, Plan Tree, properties panel, Overview. It is computed from the counters by the rules of this section, with no cost model, and is labeled as a measurement. Plans without operator times have no measured cost; the I/O basis alone remains available when reads are present. Decided with Rudi on December 4, 2026.
-- Segment (subtree) time and CPU: the sum of the self values of the subtree's operators, not the root operator's reported time, so that batch mode zones, pass-through operators and exchanges are counted by the same rules as self time and the two views always agree. In a parallel segment this sum is CPU-like work, not wall clock, and is labeled so.
-- Own estimated cost = `EstimatedTotalSubtreeCost` minus the children's subtree costs, floored at zero. Cumulative cost = subtree cost. Both are estimates in every plan, actual or not.
+#### 8.1.1 Threads and branches
 
-Three plan types are distinguished everywhere (plan list, header, defaults, text output), because they decide what can be measured:
+- `RunTimeCountersPerThread` gives one counter set per thread. In a parallel plan, thread 0 is the coordinator: it carries no rows below the topmost exchange, and on the operators of the topmost parallel zone its elapsed time is the wall clock of the whole branch. A serial plan has a single thread 0, which is the worker.
+- A branch is a zone of the plan between exchanges (`Parallelism` operators). Thread numbers restart in every branch: thread 3 of the operator above a Repartition Streams and thread 3 of the operator below it are different workers (measured: `ThreadStat Branches="2" UsedThreads="32"` at DOP 16, both branches numbered 1 to 16). Per-thread arithmetic is therefore valid only between operators of the same branch.
+- The counters of an exchange are those of its consumer side, so an exchange belongs to the branch of its parent. Its children belong to another branch.
+- Execution mode: the actual mode of the operator (`ActualExecutionMode` on its counters), falling back on `EstimatedExecutionMode` when the counters do not have it (older builds). The two differ on real plans (adaptive joins, mode switches), and the actual one decides.
+- Operators without `RunTimeInformation` (Compute Scalar and other pass-through operators) are looked through: what they would contribute is what their descendants contribute.
+
+#### 8.1.2 Self elapsed and self CPU
+
+Per thread first, then aggregated:
+
+- Row mode: an operator's per-thread elapsed and CPU are cumulative (they include its children on the same thread). Self value on thread t = its value on t minus the contribution of its children on t, floored at zero.
+- What a child contributes on thread t, for elapsed and for CPU alike: a row mode child, its own value on t; a batch mode child, the sum of its contiguous batch zone on t (the batch child and its batch descendants, stopping at exchanges and at row mode operators, whose own cumulative value is added instead); a pass-through child, the contributions of its descendants; an exchange child, its own consumer side value on t, never the values of the branch below it.
+- Batch mode: per-thread values are standalone. Self value on thread t = its value on t.
+- Exchanges: their consumer side counters mix work and waiting on the other branch, and their children run on other threads, so nothing can be subtracted from them. An exchange has no self elapsed; its raw consumer side elapsed is shown instead, flagged as unreliable in every view, and it is never ranked first. Its self CPU is the sum of its consumer side CPU, flagged the same way.
+- Aggregation: self elapsed = the maximum over worker threads (the slowest thread sets the pace), and the per-thread values are kept for the skew view. Self CPU = the sum over all threads (CPU adds up across threads). The two are different clocks and are never shown as one.
+
+Unattributed CPU and invariants, on every statement that has `QueryTimeStats`:
+
+- Unattributed CPU = `CpuTime` minus the sum of self CPU. It is shown as its own row in Top Operations and in the Overview, never spread over the operators. It is the CPU no operator counter reports: mostly the producer side of exchanges, which repartition rows on threads whose work no counter records, plus operators without counters. Measured on a prototype of these rules (December 4, 2026): 20 ms of 14,659 on `inequality_index.sqlplan` (DOP 6), 7 ms of 1,822 on a lab plan at DOP 4, 1 ms of 647 on a serial mixed plan, but 667 ms of 2,084 on a lab plan at DOP 16 where a Repartition Streams moves 2,000,000 rows.
+- Invariant checked by the tests: the sum of self CPU never exceeds `CpuTime` by more than rounding (1 ms per operator), which catches any double counting; in a serial plan, the same holds for self elapsed against `ElapsedTime`. A statement that breaks it is shown with a warning in the Overview.
+- In a parallel plan, the sum of self elapsed is neither bounded by `ElapsedTime` nor equal to it, since branches run at the same time and exchanges have no self elapsed. That is shown as is, with a note.
+
+#### 8.1.3 Rows, executions and estimates
+
+- `EstimateExecutions` does not exist in showplan. Estimated executions = 1 + `EstimateRebinds` + `EstimateRewinds`. Estimated total rows = `EstimateRows` x estimated executions.
+- Actual total rows = the sum of `ActualRows` over threads. Logical executions: in a serial plan, `ActualExecutions`; in a parallel branch, an operator whose every working thread reports one execution ran once, split across threads, so its logical executions are 1; otherwise they are the sum over threads (inner side of a nested loop, each execution on one thread).
+- Actual rows per execution = actual total rows / logical executions. An operator with zero executions was not executed and shows "not executed", never a division.
+- The estimate error factor compares estimated total rows with actual total rows, both over all executions, shown in both directions (10x over, 10x under). Dividing summed rows by summed executions in a parallel branch divides by the DOP and reports exact estimates as 16x errors on a DOP 16 plan (`extract.py` did so before 1.5.7).
+
+#### 8.1.4 Where extract.py is wrong
+
+The review panel ran `extract.py` 1.5.4, the version installed at the time, and found three defects. Two were already fixed upstream: 1.5.6 (October 19, 2026) sums self CPU over threads and subtracts whole batch zones, and 1.5.7 (November 11, 2026) no longer divides parallel operators' rows by the thread count. The installed plugin was updated to 1.6.1 on December 4, 2026, and the reference is now 1.6.1.
+
+One defect remains in 1.6.1, reproduced by the author on December 4, 2026 and reported upstream as issue #89 (https://github.com/erikdarlingdata/claude-plugins/issues/89): `_child_by_thread` looks through an exchange to the per-thread values of the branch below, keyed by thread number, and subtracts them from the operator above, although those threads are other workers. On a lab plan at DOP 16, a Hash Match (Aggregate) above a Repartition Streams gets 549 ms of self elapsed (564 minus 15, the elapsed of thread 15 of the scan in the other branch), 96 % of a 574 ms statement; subtracting the exchange's own consumer side counters on the same thread gives 199 ms on the busiest thread. Its self CPU is affected the same way (498 ms in 1.6.1, 318 ms by the rules of 8.1.2). The same shape at DOP 4: 398 ms against 237 ms.
+
+#### 8.1.5 Segments and measured cost
+
+- Segment (subtree) CPU = the sum of the self CPU of its operators: real work, additive, never more than the statement's CPU when the invariants hold.
+- Segment elapsed = what the segment's root contributes to its parent by the rules of 8.1.2 (its cumulative elapsed in row mode, its batch zone sum in batch mode, the dominant branch below an exchange): a wall clock time, never more than the statement's elapsed. It is not the sum of the self elapsed of its operators, which in a parallel segment is neither CPU nor wall clock.
+- Measured cost, on a plan with operator times: each operator's share of the statement, on a basis chosen by the reader as in Plan Explorer. CPU: self CPU divided by the sum of self CPU over the statement. I/O: logical reads divided by the sum of logical reads over the statement (physical reads are a subset of logical reads and are shown in their own column, not added). CPU and I/O: the mean of the two shares. Shares add up to 100 % by construction; the Overview shows how much of `CpuTime` the self CPU covers. Shown as "actual %" next to the plan's "estimated %" wherever a cost appears: diagram labels and color scale, Top Operations, Plan Tree, properties panel, Overview. Labeled as a measurement. Decided with Rudi on December 4, 2026; denominators fixed after the review panel.
+- Waits are aggregated over threads and can exceed the elapsed time: the Overview shows wait time in milliseconds and, as a ratio, wait time divided by elapsed time, labeled so, never as a share of the elapsed time.
+- Own estimated cost = `EstimatedTotalSubtreeCost` minus the children's subtree costs, floored at zero. SQL Server caps every operator's `EstimatedTotalSubtreeCost` at the statement cost in showplan (Rudi's issue #51 on `erikdarlingdata/claude-plugins`, measured on 2022 CU28 and 2025 CU10 and CU11): a node whose subtree cost equals the statement cost and exceeds its parent's is capped, and its own cost is shown as unknown rather than as the whole plan. Cumulative cost = subtree cost. Both are estimates in every plan, actual or not.
+
+#### 8.1.6 Plan types
+
+Three plan types are distinguished everywhere (plan list, header, defaults, text output), per statement, because they decide what can be measured:
 
 - estimated: no runtime information;
-- actual with operator times: `RunTimeCountersPerThread` carries `ActualElapsedms` and `ActualCPUms` (SQL Server 2014 SP2 and later, with the per-operator profile);
-- actual without operator times: actual rows and executions, but no per-operator time (lightweight profiling, `sys.dm_exec_query_plan_stats`, older versions). Self time is not shown; the default metric is estimated own cost, with actual rows, executions and reads next to it, and rules that need time fall back on rows and reads. 21 of the 45 plans of the existing corpus have operator times, so this third type is common.
+- actual with operator times: `RunTimeCountersPerThread` has `ActualElapsedms` and `ActualCPUms` (SQL Server 2014 SP2 and later, with the per-operator profile). Per-operator reads (`ActualLogicalReads` and the others) exist only on this type;
+- actual without operator times: `ActualRows` and `ActualExecutions` per thread, but no per-operator time and no per-operator reads (lightweight profiling, `sys.dm_exec_query_plan_stats`, older versions). Self time and measured cost are not shown; the default metric is estimated own cost, with actual rows and executions next to it, and rules that need time or reads fall back on rows.
 
-Additional per-node values, all read from the plan: physical and logical operator, object (database, schema, table, index, alias), estimated and actual execution mode, parallel flag, estimated rows, rebinds, rewinds, executions, row size, CPU and I/O cost, rows read, logical, physical, read-ahead, LOB reads, segment reads and skips (columnstore), memory fraction, predicates, seek predicates, output list, outer references, defined values, ordered flag, scan direction, forced index, `NoExpandHint`, row goal (`EstimateRowsWithoutRowGoal`), table cardinality, warnings, and the per-thread counters.
+`QueryTimeStats` is absent from many actual plans of either type (26 actual statements of the corpus). Statement elapsed and CPU are then shown as not available, never replaced by the root operator's counters. 21 of the 56 plan files of the existing corpus have operator times, so the third type is common.
+
+Additional per-node values, all read from the plan: physical and logical operator, object (database, schema, table, index, alias), estimated and actual execution mode, parallel flag, estimated rows, rebinds, rewinds, executions, row size, CPU and I/O cost, rows read, logical, physical, read-ahead, LOB reads, `SegmentReads` and `SegmentSkips` (columnstore, without the Actual prefix), memory fraction, predicates, seek predicates, output list, outer references, defined values, ordered flag, scan direction, forced index, `NoExpandHint`, row goal (`EstimateRowsWithoutRowGoal`), table cardinality, warnings, and the per-thread counters.
 
 ### 8.2 PostgreSQL exclusive time
 
-- `Actual Total Time` is per loop: a node's total time = `Actual Total Time` x `Actual Loops`; exclusive time = that total minus the children's totals.
-- `Actual Rows` is already per loop, unlike SQL Server; estimated rows (`Plan Rows`) are per loop too.
-- Parallel workers: under `Gather` and `Gather Merge`, a node's times are averages over the processes that ran it. The exact rule (division by the number of processes, which counter, leader participation) must be written down in `docs/postgres-timing.md` from pev2's source and from lab plans before the code is written.
-- InitPlan, SubPlan and CTE Scan: their time is counted separately or inside another node depending on the case. Same requirement: documented rule, checked on lab plans, before code.
-- Buffers (shared, local, temp: hit, read, dirtied, written) and I/O timings are per node and cumulative like time; exclusive values are computed the same way.
-- Input: JSON format. Text format is not read in version 1 (my call: the JSON is what `plans-d-execution` captures, and parsing text `EXPLAIN` is a project of its own).
+Facts measured on PostgreSQL 18.6 (pagila) by the review panel and the author on December 4, 2026:
+
+- `Actual Total Time` and `Actual Rows` are per loop; estimated rows (`Plan Rows`) are per loop too. A node's total time = `Actual Total Time` x `Actual Loops`; for a node and children in the same process and without the cases below, exclusive time = that total minus the children's totals. This holds for serial nodes, correlated SubPlans (checked at 300 loops) and never-executed nodes (loops 0).
+- The rule fails, giving negative or double-counted values, in these cases, each seen on a lab plan: under `Gather` and `Gather Merge`, where a child's loops count the processes (workers plus the leader when it participates) and its time is an average over them (Gather -2,066 ms by the formula); an InitPlan, whose time is also inside the node that uses its result; a materialized CTE, whose subtree is counted again in the first CTE Scan that reads it; Memoize, whose child has fewer loops than it; and per-loop times rounded to 1 microsecond, so that 16,000 loops at 0.001 ms give 16 ms that could be 8 or 24.
+- Buffers (shared, local, temp: hit, read, dirtied, written) are totals over all loops, not per loop, and cumulative over children: an inner Index Only Scan with 997 loops reports 2,991 hits, three per loop, and its parent's hits include them. Exclusive buffers = the node's buffers minus its children's buffers, never multiplied by loops. Under `Gather`, the partial nodes' buffers are already the total of the processes.
+- The sum of exclusive times always telescopes to the root's total, so it cannot serve as a check. The check is instead that no exclusive value is negative beyond rounding.
+
+Before any PostgreSQL code (version 1.1), `docs/postgres-timing.md` writes the rule for each failing case from pev2's source and the lab plans above, kept in `testdata`, and states how rounding is shown (a time from a per-loop value under 0.01 ms is marked approximate).
+
+Input: JSON format. Text format is not read (my call: the JSON is what `plans-d-execution` captures, and parsing text `EXPLAIN` is a project of its own).
 
 ### 8.3 Data size
 
@@ -165,10 +205,11 @@ Panels are resizable and collapsible. The diagram and the tab area can be arrang
 
 ### 9.2 Plan list
 
-- One entry per file, grouped by folder when a folder was opened. Shows engine, plan type (actual or estimated, in words), statement count, and total duration when actual.
+- One entry per file, grouped by folder when a folder was opened. Shows engine, plan type in words (section 8.1.6), statement count, and total duration when the plan has `QueryTimeStats`.
 - An entry shows a mark when its file changed on disk; it is reloaded on click.
 - Removing an entry removes it from the server's memory, not from the disk.
 - Plans are held in memory only. Restarting the tool reopens what the command line named, nothing more (my call: a session file is a feature of its own).
+- Interface settings (panel sizes, arrangement, column choices, chosen metric) are saved by the server in the user's configuration directory (`os.UserConfigDir`, `sql-plan-analyzer/settings.json`), not in the browser's local storage: local storage is per origin, the origin includes the port, and the default port changes at every start.
 
 ### 9.3 Statements
 
@@ -183,12 +224,12 @@ Drawing:
 
 - Tree laid out by Go (coordinates in the API response), drawn by Svelte as SVG. Root on the left, data flowing right to left, as in SSMS and Plan Explorer; a toggle rotates it to top-down.
 - Layout more compact than SSMS: a subtree is packed against its siblings rather than on a grid.
-- Node: operator icon, physical operator, logical operator when different, object name (shortened, full name in tooltip and on a toggle), and one metric label above the node (section 9.4, labels). Badges for parallel, batch mode, warning, spill, and a mark on exchanges whose time is unreliable.
+- Node: operator icon, physical operator, logical operator when different, object name (shortened, full name in tooltip and on a toggle), and one metric label above the node (see Metrics and color below). Badges for parallel, batch mode, warning, spill, and a mark on exchanges whose time is unreliable.
 - Icons: the Microsoft documentation icons (CC BY 4.0) and the Fat Cow overlays, as prepared by `tools/sprite-microsoft.py` in the `rudi-bruchez/query-plan` fork. Attribution in the About panel and in the repository. PostgreSQL nodes use the same shapes by node type family (scan, index, join, aggregate, sort, other), with no icon of their own in version 1.
 
 Metrics and color:
 
-- Label and color scale by a chosen metric: measured cost (actual %, section 8.1), self elapsed, self CPU, logical reads, estimated own cost, estimated cumulative cost, estimate error factor. Default: self elapsed on an actual plan, estimated own cost on an estimated plan. The legend always says whether the metric is a measurement or an estimate.
+- Label and color scale by a chosen metric: measured cost (actual %, section 8.1), self elapsed, self CPU, logical reads, estimated own cost, estimated cumulative cost, estimate error factor. Default: self elapsed on an actual plan with operator times, estimated own cost on the two other plan types (section 8.1.6). The legend always says whether the metric is a measurement or an estimate.
 - Color scale from pale yellow to red, as Plan Explorer.
 - Edge width by actual rows, estimated rows or data size (section 8.3), with the value written on the edge. Default: actual rows when known.
 - Edge color by estimate error, as in Performance Studio's minimap view: neutral when estimate and actual are within a factor of 10 (my call for the default), colored beyond.
@@ -229,12 +270,12 @@ PostgreSQL nodes use the same structure with their own properties (filters, rows
 
 The first tab, and the one shown when a plan is opened: everything about the statement as a whole, in one place, so that nothing plan-level has to be hunted for in the root node's properties as in SSMS. Same presentation rules as the properties panel (section 9.5): grouped, foldable, values that deserve attention highlighted, every item that concerns a node linked to it.
 
-- Execution (actual plans): elapsed and CPU (`QueryTimeStats`), scalar UDF elapsed and CPU, DOP, threads reserved and used per branch (`ThreadStat`), rows returned, and the share of elapsed time spent waiting when the waits allow it.
-- Waits: every wait of `WaitStats`, sorted by time, with wait count, time, and its share of the statement's elapsed time as a bar; a one-line meaning for the common wait types (`PAGEIOLATCH_*`, `CXPACKET`, `CXCONSUMER`, `RESOURCE_SEMAPHORE`, `LCK_M_*`, `SOS_SCHEDULER_YIELD`, `ASYNC_NETWORK_IO`, `IO_COMPLETION`, `HT*`, `BP*`, `MEMORY_ALLOCATION_EXT`, `WRITELOG`).
+- Execution (actual plans): elapsed and CPU (`QueryTimeStats`, shown as not available when the plan lacks it), scalar UDF elapsed and CPU, DOP, `ThreadStat` (branches, threads used, threads reserved per NUMA node from `ThreadReservation`; the plan does not give threads per branch), rows returned, and unattributed CPU (section 8.1.2).
+- Waits: every wait of `WaitStats` (`WaitType`, `WaitTimeMs`, `WaitCount`; showplan has no signal time), sorted by time, with a bar relative to the longest wait. Waits add up over threads and can exceed the elapsed time (measured: 25 ms of `CXSYNC_PORT` in a 20 ms statement), so their total is shown as a ratio to the elapsed time, labeled as such, never as a share of it. A one-line meaning is given for the common wait types (`PAGEIOLATCH_*`, `CXPACKET`, `CXCONSUMER`, `CXSYNC_PORT`, `RESOURCE_SEMAPHORE`, `LCK_M_*`, `SOS_SCHEDULER_YIELD`, `ASYNC_NETWORK_IO`, `IO_COMPLETION`, `HT*`, `BP*`, `MEMORY_ALLOCATION_EXT`, `WRITELOG`).
 - Memory: the whole `MemoryGrantInfo` (serial required and desired, required, desired, requested, granted, max used, max query memory, grant wait time, last requested and feedback adjustment when present), shown as a bar where granted and used can be compared at a glance, with the percentage of the grant actually used, and the verdict when the grant is far too large or too small. Below it, the operators that consume memory (sorts, hashes, exchanges, spools) with their memory fraction and their share of the grant, and every spill with its level, threads, memory granted and used, and tempdb pages written and read.
 - Warnings: every warning of the statement in one list, plan-level and operator-level together, grouped by kind (spills, implicit conversions, statistics, memory grant, no join predicate, waits), each linked to its node.
 - Statistics used: the `OptimizerStatsUsage` list (table, statistics name, last update, modification count, sampling percent), with old statistics, high modification counts and low sampling highlighted, and the columns without statistics from the warnings.
-- Compilation: compile time, compile CPU, compile memory, optimization level and early abort reason, cardinality estimation model version, cached plan size, parameterization (simple, forced, or none), whether the plan came from cache, `NonParallelPlanReason`, query hash and plan hash, plan guide, Query Store hints and forced plan, parameter sensitive plan dispatcher, `SET` options with the non-default ones highlighted, trace flags, and the SQL Server build that produced the plan.
+- Compilation: compile time, compile CPU, compile memory, optimization level and early abort reason, cardinality estimation model version, cached plan size, parameterization (`StatementParameterizationType`), `RetrievedFromCache`, `NonParallelPlanReason`, query hash and plan hash, plan guide, Query Store hints and the parameter sensitive plan dispatcher (`Dispatcher`, SQL Server 2022 and later), `SET` options with the non-default ones highlighted, trace flags, and the SQL Server build that produced the plan. The element and attribute names of the plan guide, the Query Store hints and the dispatcher are taken from a lab plan of each before they are coded, not from the documentation alone. Whether a plan is forced by Query Store is not in the plan XML and is not shown (second part, from the catalog).
 - Parameters: compiled and runtime values, differences highlighted (the Parameters tab has the full grid).
 - Missing indexes: their count and impact, linking to their tab.
 
@@ -253,7 +294,7 @@ Every grid: sortable on every column, filter per column, column chooser over eve
   Data volume columns, in both modes: actual rows (total over executions, and per execution), rows read, data size (section 8.3), and their share of the statement. Sorting by data size or rows puts the operators that move the most data on top, which is often where the time is not yet, but where it goes when the data grows. A bar in each sortable numeric cell shows the share at a glance.
 - Plan Tree: the same columns as an indented, foldable tree. Estimate errors beyond the threshold, scans with a residual predicate and lookups are highlighted.
 - Query Columns: for each column read by the query, the operator that reads it, the index used, whether it comes from a lookup, and estimated rows. Columns of the same operator grouped; lookups and the indexes used highlighted.
-- Join Diagram: tables (by alias) and the columns that join them, from the join predicates, hash keys, merge keys and outer references of the plan. Views are already expanded to base tables in the plan, so no catalog is needed.
+- Join Diagram: tables and the columns that join them, from the plan alone: merge joins (`InnerSideJoinColumns`, `OuterSideJoinColumns`), hash joins (`HashKeysBuild`, `HashKeysProbe`), nested loops (`OuterReferences` and the inner side's seek predicates and predicates). A table instance is identified by its alias when the plan has one, otherwise by the operator that reads it, so that a table joined to itself without alias (a CTE or a view used twice) shows two instances. A key that is an expression (`Expr1009`, `Union1046`) is resolved through the defined values when it maps to a column, otherwise shown as the expression. Views are expanded to base tables except an indexed view read with `NOEXPAND`, which is shown as the view. No catalog is read.
 - Parameters: name, type, compiled value, runtime value, a mark when they differ. On an estimated plan only the compiled value exists, and the tab says so.
 - Expressions: every defined value (`Expr1004` and the like): the operator that defines it, the scalar expression in full, the expressions it references and those that reference it.
 - Table I/O: reads aggregated per object (logical, physical, read-ahead, LOB, segment reads and skips), actual plans only.
@@ -271,8 +312,9 @@ Opened from the Text tab, the statement header or the statements tree, in a new 
 - The text of the whole batch, syntax colored, with each statement marked and linked to its plan in the main window; the statement selected there is highlighted here.
 - Copy, and download as `.sql`.
 - Truncation: SQL Server cuts `StatementText` at about 4,000 characters without saying so (measured on SQL Server 2022 CU26 on December 4, 2026: an 11,350-character query gave a 3,999-character `StatementText`). A statement whose text reaches that length is shown with a banner saying it is probably truncated by SQL Server, and the same mark appears in the statements tree and the text output.
-- Full text from a companion file: a file with the same name as the plan and the extension `.sql` (`plan.sql` next to `plan.sqlplan`), read when the plan is opened from the command line or a watched folder, or when both files are dropped together. When present it replaces the plan's text in this window, the Text tab and the text output, and the window says where the text comes from (plan, or companion file). Statements are matched to the companion text by searching each `StatementText` (its truncated start when truncated) in it; a statement that cannot be matched keeps the plan's text, marked.
-- The plan's attributes that identify the text elsewhere are shown next to it, for later retrieval or for a manual lookup: `QueryHash`, and `StatementSqlHandle`, `ParentObjectId` and `DatabaseContextSettingsId` when the plan has them (plans from the cache, Query Store or Extended Events; an ad hoc `SHOWPLAN_XML` plan has only `QueryHash`).
+- Full text from a companion file: a file with the same name as the plan and the extension `.sql` (`plan.sql` next to `plan.sqlplan`), read when the plan is opened from the command line or a watched folder, or when both files are dropped together. When present it replaces the plan's text in this window, the Text tab and the text output, and the window says where the text comes from (plan, or companion file).
+- Matching statements to the companion text, in statement order, each search starting after the previous match. A plain search fails on real plans (measured by the review panel): an actual plan's `StatementText` of an auto-parameterized statement is normalized (`SELECT [x] FROM [dbo].[t] WHERE [x]=@1` for `select x from dbo.t where x = 12345`); an estimated or cached plan's text includes the comments and the separator before the statement; Query Store's `query_sql_text` drops comments and separators and starts with the parameter list (`(@1 tinyint)SELECT ...`). Both texts are therefore normalized before the search: comments removed, whitespace collapsed, brackets around plain names removed, case folded outside literals, a leading parameter list removed, and each `@1`, `@2` of an auto-parameterized text matching any single literal. A statement found more than once, or whose truncated start is shared by several statements, is marked ambiguous and keeps the plan's text; a statement not found keeps it too, marked.
+- The plan's attributes that identify the text elsewhere are shown next to it, for later retrieval or for a manual lookup: `QueryHash`, `StatementSqlHandle`, `ParentObjectId` and `DatabaseContextSettingsId`, each when the plan has it. Measured: actual plans (`SET STATISTICS XML`) and plans from the cache, Query Store or Extended Events have the four; an ad hoc `SHOWPLAN_XML` plan compiled for the first time has only `QueryHash`; a trivial plan has no `QueryHash` at all.
 
 SQLFerret already holds the full text of the queries it imports (Query Store and Extended Events). Having it write the companion `.sql` file when it exports a plan is a change to SQLFerret, made in its own repository, not part of this project.
 
@@ -283,12 +325,12 @@ Each rule has an id, a severity (info, warning, critical), the node it is attach
 Version 1 set, SQL Server:
 
 - Plan warnings as SQL Server writes them: spills (sort, hash, exchange, with level and volumes), implicit conversions affecting the plan, no join predicate (marked frequently benign), columns without statistics, unmatched indexes, memory grant warnings, plan-affecting waits.
-- Estimate error: actual rows per execution differ from the estimate by a factor of 10 or more on an operator whose self time or reads matter.
+- Estimate error: estimated and actual total rows (section 8.1.3) differ by a factor of 10 or more on an operator whose self time, rows or reads matter.
 - Fixed-guess selectivity: estimated rows divided by table cardinality falls in one of the bands extract.py lists (`CE_GUESS_BANDS`). The finding names the fingerprint, never the guess.
 - Key or RID lookup with many executions.
-- Scan with a residual predicate that discards most of the rows read (rows read against rows returned).
+- Scan with a residual predicate that discards most of the rows read (`ActualRowsRead` against rows returned; plans with operator times only, the only type that has rows read).
 - Late filter: a Filter operator discarding most of its rows high in the plan.
-- Nested loops whose inner side runs many times.
+- Nested loops whose inner side runs many times: actual executions on an actual plan, 1 + `EstimateRebinds` + `EstimateRewinds` on an estimated plan.
 - Eager index spool (the optimizer built an index for lack of one). Eager table spools are not reported.
 - Parallel skew: one thread does most of the rows of a parallel operator.
 - Memory grant: granted far above used, or grant wait.
@@ -301,7 +343,7 @@ Version 1 set, PostgreSQL:
 
 - Estimate error by a factor of 10 or more.
 - Rows removed by filter far above rows returned.
-- Sort, hash or aggregate spilling to disk (`Sort Method: external`, `Batches` above 1, `Disk Usage`).
+- Sort, hash or aggregate spilling to disk: a sort with `Sort Method` `external merge` (or `Sort Space Type` `Disk`), a hash with `Batches` above 1 or a `Disk Usage` key.
 - Nested loop with many loops on the inner side.
 - Workers planned but not launched.
 - Temp buffers read or written.
@@ -341,51 +383,58 @@ sql-plan-analyzer [flags] [file or folder ...]
   -version
 ```
 
-Engine detection: by extension (`.sqlplan`, `.xml`, `.json`), then by content (showplan namespace, or a JSON array whose first object has a `Plan` key). A folder is read one level deep (my call; recursive reading on a flag if needed later).
+Engine detection: by extension (`.sqlplan`, `.xml`, `.json`), then by content for any other extension (showplan namespace, or a JSON array whose first object has a `Plan` key), so a misspelled `.sqplan` file opens. A folder is read one level deep (my call; recursive reading on a flag if needed later).
 
-The watched folder is polled every two seconds with the standard library (my call: no fsnotify dependency; polling is enough for a folder of plan files).
+The watched folder is polled every two seconds with the standard library (my call: no fsnotify dependency; polling is enough for a folder of plan files). A new or changed file is read only once its size and modification time are the same on two consecutive polls, so a file still being written is not parsed half-way.
 
 ### 11.3 HTTP server
 
-- Listens on `127.0.0.1` only, no option to change it.
-- A random token is created at startup and is part of the opened URL, as in sqltop (`internal/web/server.go`): every API route requires it (cookie set on first load, or header). The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`, against DNS rebinding. Uploads require the token in a header, so a form posted by another site fails.
+- Listens on `127.0.0.1` only, no option to change it. Default port: any free port.
+- A random token is created at startup and is part of the opened URL, as in sqltop (`internal/web/server.go`). No cookie: cookies are not scoped by port, so a cookie set here would be sent to every other local server on `127.0.0.1` (reproduced by four reviewers in headless Chrome, with `HttpOnly` and `SameSite=Strict`), and sqltop refuses one for that reason.
+- What needs the token: every API route, which takes it in a header (`X-Spa-Token`); the server-sent events stream and the query text window, which take it in the URL (`?t=`), since `EventSource` cannot send a header and a new tab opens from a URL. The page reads the token from its own URL at load and keeps it in memory.
+- What does not: the page itself and the built assets (scripts, styles, icons). They contain no plan data, and serving them without the token lets Vite's separate asset files load. Plans and everything derived from them are only reachable through the API.
+- The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`, against DNS rebinding. A request without the token header fails, so a form posted by another site cannot upload.
+- Response headers on every response: the Content Security Policy of section 11.4, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` (the token is in the URL).
 - JSON API, versioned by path:
   - `GET /api/v1/plans`: the plan list.
   - `POST /api/v1/plans`: upload one or more files (drag and drop, Open button), 64 MiB per file.
   - `DELETE /api/v1/plans/{id}`.
   - `GET /api/v1/plans/{id}`: statements and plan header.
   - `GET /api/v1/plans/{id}/statements/{n}`: nodes, attributes, layout, findings, tabs.
-  - `GET /api/v1/plans/{id}/raw`: the original file.
-  - `GET /api/v1/events`: server-sent events for the plan list (watched folders, reloads).
-- Plans are parsed once and kept in memory; statements are computed on first request and cached.
+  - `GET /api/v1/plans/{id}/raw`: the original file, as `application/octet-stream` with `Content-Disposition: attachment`, never rendered by the browser.
+  - `GET /api/v1/settings` and `PUT /api/v1/settings`: interface settings (section 9.2).
+  - `GET /api/v1/events?t=<token>`: server-sent events for the plan list (watched folders, reloads).
+- Plans are parsed once and kept in memory; statements are computed on first request and cached. The files held add up to at most 512 MiB (my call: parsing takes several times the file size in memory); beyond it a new plan is refused with a message saying which plans to close.
 
 ### 11.4 Front end
 
 - Svelte, Vite, TypeScript (my call: types across the API boundary are worth the build step already accepted). No CSS framework. No grid library in version 1 (my call: sorting, filtering, a column chooser and a tree grid over a few thousand rows are a few hundred lines of Svelte; revisit if virtual scrolling of very large plans needs more).
-- Every string from a plan is untrusted. It is inserted as text, never as HTML: `{@html}` is forbidden in the code base, checked by a test that greps the Svelte source. A strict Content Security Policy is sent by the server (`default-src 'self'`, no inline script).
-- The built files in `internal/server/dist` are committed, so `go install` and `go build` work without Node (my call; a test checks that a fresh Vite build gives the same files, so they cannot drift from the source).
+- Content Security Policy: `default-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. `frame-ancestors` keeps another local page from framing this one, which `default-src` does not cover. Measured by the panel with Svelte 5 and Vite 8: the build runs under this policy (external module script and style sheet, `style:` directives, transitions), but two things are blocked: images inlined as `data:` URLs, which Vite does by default for small assets (`build.assetsInlineLimit` is set to 0, so icons are files), and static `style="..."` attributes in templates (dynamic styles go through `style:` directives or classes).
+- Every string from a plan is untrusted and is inserted as text, never as markup. Forbidden in `web/src`, checked by a test that searches the source: `{@html}`, `bind:innerHTML`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`. No plan-derived value is ever placed in a URL attribute (`href`, `src`, `xlink:href`, `action`): links inside the page are built from internal ids only, since a `javascript:` value in an `href` runs on click when the CSP is absent (measured).
+- The built files are committed in `internal/server/dist` and embedded with `//go:embed all:dist` (without `all:`, files whose name starts with `_` or `.` are silently left out, and bundlers emit such chunks). So `go install` and `go build` work without Node (my call).
+- Drift between source and committed build: `package-lock.json` is committed and the Node version is pinned (`.nvmrc`, `engines`). A test runs `npm ci` and `vite build` in a temporary directory and compares the result with `internal/server/dist` byte for byte (measured reproducible across Node 20, 22 and 24 with the same lock file). It needs Node and the network, so it runs when `SPA_CHECK_DIST=1`, which CI sets; elsewhere it is skipped with a message saying so, and a skipped run is never reported as a pass.
 - Light and dark themes following the system setting.
 
 ## 12. Text and JSON output
 
-`-format text` prints, per statement, in this fixed order (that of extract.py): plan type, plan warnings, timing, top operators by self time (or by estimated own cost on an estimated plan, saying so), top segments, top operators by data volume, estimate errors, parallelism, parameters, memory grant, waits, analysis findings, missing indexes as hints, and the operator tree. `-format json` gives the same content as the API's statement response, minus layout. Strings from the plan are stripped of control characters in text output (extract.py's `clean`), so a crafted plan cannot forge section headers in what a model reads.
+`-format text` prints, per statement, in this fixed order (this tool's own; extract.py's order differs): plan type, plan warnings, timing, top operators by self time (or by estimated own cost on an estimated plan, saying so), top segments, top operators by data volume, estimate errors, parallelism, parameters, memory grant, waits, analysis findings, missing indexes as hints, and the operator tree. `-format json` gives the same content as the API's statement response, minus layout. Strings from the plan are stripped of control characters in text output (extract.py's `clean`), so a crafted plan cannot forge section headers in what a model reads.
 
 ## 13. Tests
 
 Corpus, lab plans only:
 
-- `~/Sources/Repos/query-plan/test_plans` (45 plans, 21 with per-operator times, 6 in actual batch mode). All but one were published by Justin Pealing in the public `html-query-plan` repository between 2011 and 2018, so they are public. `compute_scalar_pass_through.sqlplan` was added by Rudi on October 24, 2026 from a lab (confirmed by Rudi on December 4, 2026).
-- New lab plans to capture on `sql2022` and `pg18` (skill `plans-d-execution`), so the corpus holds at least: an estimated plan; an actual row mode plan; an actual batch mode plan; a mixed plan with a row mode parent above batch mode children; a parallel plan with uneven threads; a nested loop with thousands of inner executions; a non-inlined scalar UDF; a procedure with several statements and an `IF`; a UTF-16 file and a UTF-8 file declaring UTF-16; a plan with parameters whose compiled and runtime values differ; a plan with a spill; a statement longer than 4,000 characters, with its companion `.sql` file; for PostgreSQL, a plan with loops above 1, a parallel plan, a plan with InitPlan, SubPlan and CTE Scan, and a plan with temp buffers.
+- `~/Sources/Repos/query-plan/test_plans`: 56 plan files in subfolders (55 `.sqlplan` and one `index_delete.sqplan`), 21 with per-operator times, 6 with an actual batch mode operator. All but one were published by Justin Pealing in the public `html-query-plan` repository between 2011 and 2018, so they are public. `compute_scalar_pass_through.sqlplan` was added by Rudi on October 24, 2026 from a lab (confirmed by Rudi on December 4, 2026). They are copied into the repository (`testdata/plans/sqlserver`) with a provenance file listing each plan's origin, so the tests run on any machine. Tests discover the plans by walking that folder and compare the count with the provenance file, so a plan cannot drop out silently.
+- New lab plans to capture on `sql2022` and `pg18` (skill `plans-d-execution`), so the corpus holds at least: an estimated plan; an actual row mode plan; an actual batch mode plan; a mixed plan with a row mode parent above batch mode children; a parallel plan with uneven threads; a nested loop with thousands of inner executions; a non-inlined scalar UDF; a procedure with several statements and an `IF`; a UTF-16 file and a UTF-8 file declaring UTF-16; a plan with parameters whose compiled and runtime values differ; a plan with a spill; a parallel plan with an aggregate or join above a Repartition Streams, at DOP 4 and DOP 16 (section 8.1.4); a serial plan with a row mode Nested Loops above a batch zone; a plan from `sys.dm_exec_query_plan_stats`; a trivial plan; a batch with an auto-parameterized statement, its companion `.sql` and its Query Store text; a table joined to itself without alias, and an indexed view read with `NOEXPAND`; a statement longer than 4,000 characters, with its companion `.sql` file; for PostgreSQL, a plan with loops above 1, a parallel plan, a plan with InitPlan, SubPlan and CTE Scan, a plan with temp buffers, a materialized CTE scanned twice, and a Memoize node. The lab plans of the review panel (December 4, 2026) are the starting point.
 
 Kinds of tests:
 
-- Reference: for every SQL Server plan of the corpus, self elapsed and self CPU per node equal extract.py's to the millisecond. A script runs extract.py and stores its numbers in `testdata`, so the Go test does not need Python. extract.py can be wrong too: when a lab plan shows it is (from step 0, or from reading the per-thread counters by hand), the expected value is changed in a separate exceptions file, one entry per node with the reason and the evidence, and the case is reported upstream. The port does not wait for step 0. (My call: matching extract.py blindly would freeze its errors, which is the failure section 5 rules out.)
+- Reference, in three layers. First, `extract.py` 1.6.1 on the plans where it is right, every plan without an operator above an exchange (serial plans, and parallel plans whose only exchange is the root Gather Streams): self elapsed and self CPU per node equal to the millisecond. A script imports `extract.py` and calls `own_elapsed_ms` and `own_cpu_ms` per node (its digest prints only nodes with self elapsed above zero, so its command line cannot supply the numbers) and stores them in `testdata`, so the Go test does not need Python. Second, the invariants of section 8.1.2 on every corpus and lab plan that has `QueryTimeStats`. Third, hand-checked expected values for the parallel and mixed lab plans, each written in `testdata` with the per-thread counters that justify it, and compared with Performance Studio during step 0. A disagreement between these sources is investigated, not averaged.
 - PostgreSQL: exclusive times checked against pev2 on the corpus, by hand once, then frozen as expected values.
 - Parsing: encodings, multiple statements, every tab's content on chosen plans.
 - Layout: no overlapping nodes on any corpus plan.
-- Security: every API route refuses a missing token and a foreign `Host`; a plan whose strings contain `<script>` and event handler attributes renders as text (end-to-end test); the response carries the CSP header.
-- Offline: the served page references no `http://` or `https://` URL for scripts, styles, images or fonts.
-- Front end: Vitest for grid sorting, filtering and formatting; one end-to-end test in a headless browser driven from Go, as sqltop's `e2e_test.go` does, covering: open a plan, select a node in the diagram, see it selected in Top Operations, sort, change columns.
+- Security: every API route refuses a missing token and a foreign `Host`; no response sets a cookie; every response carries the CSP, including `frame-ancestors 'none'`; a plan whose strings contain `<script>`, event handler attributes and a value starting with `javascript:` renders as text, and clicking it runs nothing (end-to-end test); the end-to-end test records `securitypolicyviolation` events and fails on any.
+- Offline: the served page references no `http://` or `https://` URL for scripts, styles, images or fonts, and the end-to-end test checks that the operator icons load (natural width above zero), since a page whose icons are all blocked passes the first check.
+- Front end: Vitest for grid sorting, filtering and formatting; one end-to-end test in a headless browser driven from Go, as sqltop's `e2e_test.go` does (a Deno script over the Chrome DevTools Protocol), covering: open a plan, select a node in the diagram, see it selected in Top Operations, sort, change columns. It needs Deno and Chrome; CI provides both and sets a variable that turns a missing tool into a failure, and elsewhere it is skipped with a message, never reported as a pass.
 
 ## 14. Version 1 deliverables
 
@@ -398,7 +447,7 @@ The binary for the five platforms with checksums, a README with screenshots, `do
 Not a gate. Before or alongside the first tasks, on lab plans only:
 
 1. Install `planview` (needs the .NET 10 runtime) and run it on the corpus.
-2. Compare its per-operator times with extract.py's on the row mode, batch mode, parallel and nested loop plans. A disagreement is investigated, not averaged: one of the two is wrong, possibly ours.
+2. Compare its per-operator times with ours and with extract.py's on the row mode, batch mode, mixed, parallel and nested loop plans, the parallel ones above all (section 8.1.4). A disagreement is investigated, not averaged: one of them is wrong, possibly ours.
 3. Read its rule list and its properties panel for ideas.
 4. Read the code of its browser version to know whether plans are processed locally. This matters for what Rudi tells clients, not for this tool.
 
@@ -420,7 +469,7 @@ Planned after version 1, not specified here. Plan comparison and re-estimated co
 ## 17. Licenses
 
 - This repository: MIT.
-- extract.py logic: MIT (Erik Darling), cited in the Go code that ports it.
+- extract.py logic: MIT (Erik Darling), cited in the Go code for the parts taken from it.
 - Operator icons: Microsoft documentation, CC BY 4.0, via the `rudi-bruchez/query-plan` fork; overlays: Fat Cow Farm Fresh icons. Attribution in the About panel and in `NOTICE`.
 - Svelte (MIT) and any front-end dependency: notices bundled and shown in the About panel.
 
