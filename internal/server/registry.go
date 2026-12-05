@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -201,7 +202,7 @@ func (r *Registry) load(e *Entry) {
 	e.Raw, e.Companion, e.Plan, e.Err, e.NotLoaded = nil, nil, nil, "", false
 	data, err := readLimited(e.Path)
 	if err != nil {
-		e.Err = err.Error()
+		e.Err = errText(e, err)
 		return
 	}
 	e.Raw = data
@@ -212,7 +213,7 @@ func (r *Registry) load(e *Entry) {
 		if st, err := os.Stat(cp); err == nil && st.Mode().IsRegular() {
 			c, err := readLimited(cp)
 			if err != nil {
-				e.Err = err.Error()
+				e.Err = errText(e, err)
 				return
 			}
 			e.Companion = c
@@ -233,10 +234,32 @@ func (r *Registry) parse(e *Entry, name string) {
 	}
 	p, err := textout.LoadBytes(name, e.Raw, companion, e.Engine)
 	if err != nil {
-		e.Err = err.Error()
+		e.Err = errText(e, err)
 		return
 	}
 	e.Plan = p
+}
+
+// errText is the message of err for the plan list, which shows the entry's
+// name and holds its path in a title: the path that prefixes most messages
+// is dropped, and any other path in the entry's folder (its companion) is
+// cut to its base name.
+func errText(e *Entry, err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) && pe.Path == e.Path {
+		return pe.Op + ": " + pe.Err.Error()
+	}
+	s := err.Error()
+	for _, p := range []string{e.Path, e.Name} {
+		if p != "" && strings.HasPrefix(s, p+": ") {
+			s = s[len(p)+2:]
+			break
+		}
+	}
+	if e.Path != "" {
+		s = strings.ReplaceAll(s, filepath.Dir(e.Path)+string(filepath.Separator), "")
+	}
+	return s
 }
 
 // AddUpload adds a plan received from the page (spec 11.3). Each upload is a
@@ -382,6 +405,10 @@ func (r *Registry) mark(path string, f func(*Entry)) {
 	r.notifyLocked()
 }
 
+// ErrFileMissing is the error of Reload on a file that is no longer on
+// disk: the plan held in memory is kept.
+var ErrFileMissing = errors.New("the file is missing on disk; the plan held in memory is kept")
+
 // Reload reads an entry again: a file from disk, with its companion, which
 // clears Changed and Missing and loads a NotLoaded entry; an upload from the
 // bytes it holds. A file that now fails to parse keeps the entry with Err.
@@ -393,6 +420,14 @@ func (r *Registry) Reload(id string) error {
 	r.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("no plan with ID %s", id)
+	}
+	if old.Path != "" {
+		if _, err := os.Stat(old.Path); errors.Is(err, fs.ErrNotExist) {
+			if !old.Missing {
+				r.MarkMissing(old.Path)
+			}
+			return fmt.Errorf("%s: %w", old.Name, ErrFileMissing)
+		}
 	}
 	e := &Entry{ID: old.ID, Path: old.Path, Folder: old.Folder, Name: old.Name}
 	if old.Path == "" {

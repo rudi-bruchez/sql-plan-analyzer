@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/textproto"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -998,5 +999,56 @@ func TestBatchTotals(t *testing.T) {
 	batchTotals(&empty)
 	if empty.ElapsedMs != nil || empty.WaitTotalMs != nil || empty.WaitRatio != nil || empty.Waits == nil {
 		t.Errorf("estimated batch: %+v, want null totals and an empty wait list", empty)
+	}
+}
+
+// The API refuses to reload a plan whose file is missing, with 409 and a
+// message that says so, and keeps serving the plan held.
+func TestReloadMissingFileRefused(t *testing.T) {
+	ts := newTestServer(t)
+	dir := t.TempDir()
+	p := filepath.Join(dir, "gone.sqlplan")
+	data, err := os.ReadFile(testcorpus.Path(t, "lab/panel1/row_serial.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := ts.reg.AddFile(p)
+	os.Remove(p)
+	ts.reg.MarkMissing(p)
+	rec := ts.do(t, "POST", "/api/v1/plans/"+e.ID+"/reload", ts.token, nil)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "missing") {
+		t.Errorf("reload of a missing file: %d %q, want 409 saying the file is missing", rec.Code, rec.Body.String())
+	}
+	if rec := ts.do(t, "GET", "/api/v1/plans/"+e.ID, ts.token, nil); rec.Code != http.StatusOK {
+		t.Errorf("the plan held is no longer served: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// The statements tree and the Overview give the same returned rows: on a
+// statement whose root has no counters (a Compute Scalar), actualRows is
+// Go's RowsReturned, not the root's missing value.
+func TestStatementSummaryRowsReturned(t *testing.T) {
+	ts := newTestServer(t)
+	e, err := ts.reg.AddFile(testcorpus.Path(t, "corpus/stack overflow/how unsung am i.sqlplan"))
+	if err != nil || e.Plan == nil {
+		t.Fatalf("AddFile: %v %s", err, e.Err)
+	}
+	checked := 0
+	for _, st := range e.Plan.Statements {
+		root := st.Root()
+		if root == nil || root.ActualTotalRows != nil || st.RowsReturned == nil {
+			continue
+		}
+		checked++
+		got := summarize(st)
+		if got.ActualRows == nil || *got.ActualRows != *st.RowsReturned {
+			t.Errorf("statement %d: actualRows %v, want RowsReturned %v", st.Index, deref(got.ActualRows), *st.RowsReturned)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no statement whose root has no counters: the test checks nothing")
 	}
 }

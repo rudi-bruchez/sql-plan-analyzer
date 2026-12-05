@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,5 +208,52 @@ func TestSubscribeSignals(t *testing.T) {
 	}
 	if r.Remove(e.ID) {
 		t.Error("a second Remove of the same ID returned true")
+	}
+}
+
+// A file deleted from disk keeps the plan held in memory: Reload refuses
+// while the file is missing, and the entry keeps its plan and its mark.
+func TestReloadKeepsPlanOfMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "gone.sqlplan")
+	p := filepath.Join(dir, "gone.sqlplan")
+	r := NewRegistry("")
+	e, err := r.AddFile(p)
+	if err != nil || e.Plan == nil {
+		t.Fatalf("AddFile: %v, plan %v", err, e.Plan)
+	}
+	r.MarkChanged(p)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	r.MarkMissing(p)
+	err = r.Reload(e.ID)
+	if !errors.Is(err, ErrFileMissing) {
+		t.Fatalf("Reload of a missing file: %v, want ErrFileMissing", err)
+	}
+	got, _ := r.Get(e.ID)
+	if got.Plan == nil || got.Err != "" || !got.Missing {
+		t.Errorf("after the refused reload: plan %v, Err %q, Missing %v; want the plan kept, no error, still missing", got.Plan != nil, got.Err, got.Missing)
+	}
+}
+
+// An entry's error names the file by its base name: the list shows the
+// name already, and the path is in the entry's title.
+func TestEntryErrorWithoutPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "broken.sqlplan"), []byte("<ShowPlanXML"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRegistry("")
+	broken, _ := r.AddFile(filepath.Join(dir, "broken.sqlplan"))
+	absent, _ := r.AddFile(filepath.Join(dir, "absent.sqlplan"))
+	for _, e := range []*Entry{broken, absent} {
+		if e.Err == "" {
+			t.Errorf("%s: no error", e.Name)
+			continue
+		}
+		if strings.Contains(e.Err, dir) {
+			t.Errorf("%s: error %q repeats the folder %s", e.Name, e.Err, dir)
+		}
 	}
 }

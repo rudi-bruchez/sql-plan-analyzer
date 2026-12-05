@@ -501,7 +501,9 @@ func summarize(st *plan.Statement) StatementSummary {
 	if root := st.Root(); root != nil {
 		est := root.EstRows
 		sum.EstRows = &est
-		sum.ActualRows = root.ActualTotalRows
+		// The same value as the Overview's rows returned: the root's, or
+		// the first operator's with counters down the first-child line.
+		sum.ActualRows = st.RowsReturned
 	}
 	// The statement's own warnings, then every operator's.
 	sum.Warnings = append([]plan.Warning{}, st.Warnings...)
