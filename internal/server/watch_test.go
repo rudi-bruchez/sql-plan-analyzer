@@ -112,6 +112,59 @@ func TestWatchDeletedFile(t *testing.T) {
 	if e := entryOf(t, r, "a.sqlplan"); !e.Missing {
 		t.Fatal("deleted file not marked Missing")
 	}
+	// The file comes back: two passes, as for any file that changed.
+	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "a.sqlplan")
+	touch(t, filepath.Join(dir, "a.sqlplan"), 3)
+	w.Poll()
+	w.Poll()
+	if e := entryOf(t, r, "a.sqlplan"); e.Missing || !e.Changed {
+		t.Fatalf("restored file: Missing %v, Changed %v, want false and true after two passes", e.Missing, e.Changed)
+	}
+}
+
+func TestWatchClosedStaysClosed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.sqlplan")
+	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "a.sqlplan")
+	touch(t, path, 0)
+	r := NewRegistry("")
+	got, err := r.AddFolder(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := NewWatcher(r, dir)
+	w.Poll()
+	w.Poll()
+	if !r.Remove(got[0].ID) {
+		t.Fatal("Remove: unknown ID")
+	}
+	w.Poll()
+	w.Poll()
+	if n := len(r.List()); n != 0 {
+		t.Fatalf("closed plan, file untouched: %d entries after two passes, want 0", n)
+	}
+	// Rewritten after the close: it comes back.
+	copyPlan(t, "lab/panel1/row_par16.sqlplan", dir, "a.sqlplan")
+	touch(t, path, 5)
+	w.Poll()
+	w.Poll()
+	if n := len(r.List()); n != 1 {
+		t.Fatalf("rewritten after the close: %d entries, want 1", n)
+	}
+	// Closed again, then the file leaves and returns unchanged: it comes back.
+	r.Remove(r.List()[0].ID)
+	w.Poll()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	w.Poll()
+	copyPlan(t, "lab/panel1/row_par16.sqlplan", dir, "a.sqlplan")
+	touch(t, path, 5)
+	w.Poll()
+	w.Poll()
+	if n := len(r.List()); n != 1 {
+		t.Fatalf("left and came back: %d entries, want 1", n)
+	}
 }
 
 func TestPollCompanion(t *testing.T) {

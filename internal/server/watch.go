@@ -159,9 +159,14 @@ func (w *Watcher) Poll() {
 		if !stable {
 			continue
 		}
+		// A rewrite that keeps both the size and the modification time is
+		// invisible here, by design: that is the rule of spec 11.2.
 		if e, ok := held[p]; ok {
 			if k, had := w.known[p]; !had {
 				w.known[p] = s // added by someone else: not a change
+				if e.Missing {
+					w.reg.MarkChanged(p)
+				}
 			} else if !k.equal(s) || e.Missing {
 				w.known[p] = s
 				w.reg.MarkChanged(p)
@@ -169,6 +174,12 @@ func (w *Watcher) Poll() {
 			continue
 		}
 		if k, ok := w.skipped[p]; ok && k.equal(s) {
+			continue
+		}
+		// Handled before, no longer held, file unchanged: the plan was
+		// closed. It comes back when the file changes, or leaves and returns
+		// (known is forgotten once the file is gone).
+		if k, ok := w.known[p]; ok && k.equal(s) {
 			continue
 		}
 		if !isPlanExt(ext) {
@@ -189,7 +200,7 @@ func (w *Watcher) Poll() {
 	}
 	w.seen = seen
 	for k := range w.known { // forget files that left the folder
-		if _, ok := seen[k]; !ok {
+		if _, ok := seen[k]; !ok && held[k] == nil { // a held one keeps it through a deletion
 			if _, err := os.Stat(k); err != nil {
 				delete(w.known, k)
 			}
