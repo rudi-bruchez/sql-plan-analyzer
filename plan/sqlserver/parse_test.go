@@ -313,3 +313,19 @@ func TestThreadCounters(t *testing.T) {
 	}
 	t.Error("node 11 has no thread 14")
 }
+
+// TestStatementAttributes: the QueryPlan attributes are kept on the statement
+// as QueryPlan.<name>, with the value written in the XML (scalar_udf.sqlplan:
+// NonParallelPlanReason="TSQLUserDefinedFunctionsNotParallelizable").
+func TestStatementAttributes(t *testing.T) {
+	p := readFile(t, testcorpus.Path(t, "lab/capture/scalar_udf.sqlplan"))
+	got := ""
+	for _, a := range p.Statements[0].Attributes {
+		if a.Name == "QueryPlan.NonParallelPlanReason" {
+			got = a.Value
+		}
+	}
+	if got != "TSQLUserDefinedFunctionsNotParallelizable" {
+		t.Errorf("QueryPlan.NonParallelPlanReason = %q, want TSQLUserDefinedFunctionsNotParallelizable", got)
+	}
+}

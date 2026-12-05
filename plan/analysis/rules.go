@@ -164,7 +164,10 @@ func matters(st *plan.Statement, n *plan.Node) bool {
 func planWarnings(st *plan.Statement) []plan.Finding {
 	var out []plan.Finding
 	add := func(w plan.Warning) {
-		if strings.HasSuffix(w.Message, "=false") || strings.HasSuffix(w.Message, "=0") {
+		// An attribute warning written as false or 0 is no warning
+		// (NoJoinPredicate="false"). An element warning's message lists its
+		// attributes and may end in a zero counter; it is always kept.
+		if w.Message == w.Kind+"=false" || w.Message == w.Kind+"=0" {
 			return
 		}
 		sev, title, expl := warningText(w.Kind)

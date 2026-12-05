@@ -55,63 +55,79 @@ func TestRule(t *testing.T) {
 		fire string
 		node int
 		calm string
+		// also lists further plans where the rule must fire, with the node.
+		also []struct {
+			plan string
+			node int
+		}
 	}{
 		// Sort spill (SpillToTempDb level 2). row_serial has no warning.
-		{RulePlanWarning, "spilltotempdb.sqlplan", 2, "lab/panel1/row_serial.sqlplan"},
+		// columnstore_index_update has an Excessive Grant warning whose last
+		// attribute is MaxUsedMemory=0: a warning ending in a zero is kept.
+		{RulePlanWarning, "spilltotempdb.sqlplan", 2, "lab/panel1/row_serial.sqlplan", []struct {
+			plan string
+			node int
+		}{{"columnstore_index_update.sqlplan", -1}}},
 		// Node 4: estimated 2,000,000 rows, 0 returned. nl_spool_dop16 has
 		// exact estimates, its lazy spool replicated on 16 threads included.
-		{RuleEstimateError, "lab/panel1/mixed_serial.sqlplan", 4, "lab/panel2/nl_spool_dop16.sqlplan"},
+		{RuleEstimateError, "lab/panel1/mixed_serial.sqlplan", 4, "lab/panel2/nl_spool_dop16.sqlplan", nil},
 		// Node 6: 600,000 of 2,000,000 rows estimated, the 30% guess.
 		// row_serial scans the same table with a predicate, no band.
-		{RuleFixedGuess, "lab/panel1/batch_over_row.sqlplan", 6, "lab/panel1/row_serial.sqlplan"},
+		{RuleFixedGuess, "lab/panel1/batch_over_row.sqlplan", 6, "lab/panel1/row_serial.sqlplan", nil},
 		// RID Lookup run 16,810 times. KeyLookup has a key lookup run 858 times.
-		{RuleLookupMany, "compute_scalar_pass_through.sqlplan", 16, "KeyLookup.sqlplan"},
+		{RuleLookupMany, "compute_scalar_pass_through.sqlplan", 16, "KeyLookup.sqlplan", nil},
 		// Node 5 reads 2,000,000 rows and returns 200,000. row_serial node 8
 		// has a residual predicate and returns every row it reads.
-		{RuleResidualScan, "lab/panel1/mixed_cpu2.sqlplan", 5, "lab/panel1/row_serial.sqlplan"},
+		{RuleResidualScan, "lab/panel1/mixed_cpu2.sqlplan", 5, "lab/panel1/row_serial.sqlplan", nil},
 		// Filter node 1 keeps 10 of 2,000,000 rows above a gather.
 		// index_spool's root Filter keeps 324 rows of a small input.
-		{RuleLateFilter, "lab/panel2/serial_above_gather.sqlplan", 1, "index_spool.sqlplan"},
+		{RuleLateFilter, "lab/panel2/serial_above_gather.sqlplan", 1, "index_spool.sqlplan", nil},
 		// Node 3: inner side run 600,000 times. nl_two_rows runs it twice.
-		{RuleNLInnerMany, "lab/panel1/nl_many.sqlplan", 3, "lab/panel2/nl_two_rows.sqlplan"},
+		{RuleNLInnerMany, "lab/panel1/nl_many.sqlplan", 3, "lab/panel2/nl_two_rows.sqlplan", nil},
 		// Eager index spool node 6. index_update has only eager table
 		// spools (Halloween protection), which are not reported.
-		{RuleEagerIndexSpool, "index_spool.sqlplan", 6, "index_update.sqlplan"},
+		{RuleEagerIndexSpool, "index_spool.sqlplan", 6, "index_update.sqlplan", nil},
 		// Node 11: one thread of 16 did 72% of 2,000,000 rows. agg_dop2
 		// splits its rows evenly over 2 threads.
-		{RuleParallelSkew, "lab/panel1/row_par16.sqlplan", 11, "lab/panel2/agg_dop2.sqlplan"},
+		{RuleParallelSkew, "lab/panel1/row_par16.sqlplan", 11, "lab/panel2/agg_dop2.sqlplan", nil},
 		// 1,395,216 KB granted, 19,736 KB used. batch_cs_dop8 used 3,464 of
 		// 69,824 KB: SQL Server warns (plan-warning), but the grant is under
 		// MemoryGrantMinKB, and there is no grant wait.
-		{RuleMemoryGrant, "inequality_index.sqlplan", -1, "lab/panel2/batch_cs_dop8.sqlplan"},
+		{RuleMemoryGrant, "inequality_index.sqlplan", -1, "lab/panel2/batch_cs_dop8.sqlplan", nil},
 		// UdfElapsedTime 69 ms. row_serial calls no UDF.
-		{RuleScalarUDF, "lab/capture/scalar_udf.sqlplan", -1, "lab/panel1/row_serial.sqlplan"},
+		{RuleScalarUDF, "lab/capture/scalar_udf.sqlplan", -1, "lab/panel1/row_serial.sqlplan", nil},
 		// @1 compiled 12345, runtime -5. qs_hint has @a at $500 both times.
-		{RuleParamMismatch, "lab/panel2/match_3.sqlplan", -1, "lab/capture/qs_hint.sqlplan"},
+		{RuleParamMismatch, "lab/panel2/match_3.sqlplan", -1, "lab/capture/qs_hint.sqlplan", nil},
 		// Sort node 7: 1 row expected under a row goal, 44,373 returned.
 		// serial_sort_above_gather has row goals off by 8x at most.
-		{RuleRowGoal, "lab/panel2/two_gather_union.sqlplan", 7, "lab/panel2/serial_sort_above_gather.sqlplan"},
+		{RuleRowGoal, "lab/panel2/two_gather_union.sqlplan", 7, "lab/panel2/serial_sort_above_gather.sqlplan", nil},
 		// TSQLUserDefinedFunctionsNotParallelizable. row_par16 is parallel.
-		{RuleSerialPlan, "lab/capture/scalar_udf.sqlplan", -1, "lab/panel1/row_par16.sqlplan"},
+		{RuleSerialPlan, "lab/capture/scalar_udf.sqlplan", -1, "lab/panel1/row_par16.sqlplan", nil},
 	}
 	if len(cases) != 14 {
 		t.Fatalf("%d cases, want one per rule (14)", len(cases))
 	}
 	for _, c := range cases {
 		t.Run(c.rule, func(t *testing.T) {
-			found := false
-			var got []int
-			for _, f := range findings(t, planPath(t, c.fire)) {
-				if f.RuleID != c.rule {
-					continue
+			fires := append([]struct {
+				plan string
+				node int
+			}{{c.fire, c.node}}, c.also...)
+			for _, want := range fires {
+				found := false
+				var got []int
+				for _, f := range findings(t, planPath(t, want.plan)) {
+					if f.RuleID != c.rule {
+						continue
+					}
+					got = append(got, f.NodeID)
+					if f.NodeID == want.node {
+						found = true
+					}
 				}
-				got = append(got, f.NodeID)
-				if f.NodeID == c.node {
-					found = true
+				if !found {
+					t.Errorf("%s: no %s finding on node %d (found on nodes %v)", want.plan, c.rule, want.node, got)
 				}
-			}
-			if !found {
-				t.Errorf("%s: no %s finding on node %d (found on nodes %v)", c.fire, c.rule, c.node, got)
 			}
 			for _, f := range findings(t, planPath(t, c.calm)) {
 				if f.RuleID == c.rule {
