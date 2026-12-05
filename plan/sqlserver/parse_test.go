@@ -408,3 +408,36 @@ func fmtThread(p *int) string {
 	}
 	return fmt.Sprint(*p)
 }
+
+// TestOutputSources: each output column names the deepest operator below
+// that outputs it (row_par16: s.name comes from the scan of small, node 9;
+// Expr1002 from the Compute Scalar, node 3; Expr1003 from the Stream
+// Aggregate, node 4), and -1 when no operator below outputs it.
+func TestOutputSources(t *testing.T) {
+	p := readFile(t, testcorpus.Path(t, "lab/panel1/row_par16.sqlplan"))
+	st := p.Statements[0]
+	for id, want := range map[int][]int{0: {9, 3, 4}, 10: {13, -1, -1}, 13: {-1, -1}, 3: {9, -1, 4}} {
+		n := st.Node(id)
+		if !slices.Equal(n.OutputSources, want) {
+			t.Errorf("node %d OutputSources = %v, want %v (columns %q)", id, n.OutputSources, want, n.OutputList)
+		}
+	}
+}
+
+// TestImplicitConversion: CONVERT_IMPLICIT in a defined value (row_par16
+// node 3, Expr1002 = CONVERT_IMPLICIT(int,[globalagg1006],0)) or in a
+// predicate (match_1 node 0) sets the flag; an explicit CONVERT (row_par16
+// node 12) does not.
+func TestImplicitConversion(t *testing.T) {
+	p := readFile(t, testcorpus.Path(t, "lab/panel1/row_par16.sqlplan"))
+	st := p.Statements[0]
+	for id, want := range map[int]bool{3: true, 12: false, 13: false, 0: false} {
+		if got := st.Node(id).ImplicitConversion; got != want {
+			t.Errorf("row_par16 node %d ImplicitConversion = %v, want %v", id, got, want)
+		}
+	}
+	m := readFile(t, testcorpus.Path(t, "lab/panel2/match_1.sqlplan"))
+	if n := m.Statements[0].Node(0); n == nil || !n.ImplicitConversion {
+		t.Errorf("match_1 node 0: ImplicitConversion false, want true (CONVERT_IMPLICIT in its predicates)")
+	}
+}

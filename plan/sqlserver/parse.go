@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -52,6 +53,7 @@ func Read(r io.Reader, source string) (*plan.Plan, error) {
 	}
 	for _, st := range b.p.Statements {
 		computeRows(st)
+		computeOutputSources(st)
 		computeSelfTimes(st)
 		computeCosts(st)
 		computeTabs(st, b.qps[st])
@@ -384,6 +386,7 @@ func (b *builder) relOp(st *plan.Statement, el *elem, parent *plan.Node) {
 	}
 	if op != nil {
 		b.operator(n, op)
+		n.ImplicitConversion = implicitConversion(n, op)
 	}
 	for _, c := range childRelOps(el) {
 		b.relOp(st, c, n)
@@ -691,4 +694,47 @@ func busiestThread(ts []plan.ThreadCounters) *int {
 		return nil
 	}
 	return &best
+}
+
+// computeOutputSources fills OutputSources: for each OutputList column of a
+// node, the deepest descendant whose own OutputList holds the same column,
+// the first in pre-order on a tie, or -1. The properties panel links the
+// column to that operator (spec 9.5).
+func computeOutputSources(st *plan.Statement) {
+	for _, n := range st.Nodes {
+		n.OutputSources = make([]int, len(n.OutputList))
+		for i, col := range n.OutputList {
+			best, bestDepth := -1, 0
+			var walk func(x *plan.Node, depth int)
+			walk = func(x *plan.Node, depth int) {
+				for _, c := range x.Children {
+					if depth+1 > bestDepth && slices.Contains(c.OutputList, col) {
+						best, bestDepth = c.ID, depth+1
+					}
+					walk(c, depth+1)
+				}
+			}
+			walk(n, 0)
+			n.OutputSources[i] = best
+		}
+	}
+}
+
+// implicitConversion reports whether a predicate of n or a defined value of
+// its operator element op holds CONVERT_IMPLICIT. A defined value is read
+// from its own ScalarString, which writes the whole expression, so a RelOp
+// nested in a subquery is not searched.
+func implicitConversion(n *plan.Node, op *elem) bool {
+	const mark = "CONVERT_IMPLICIT("
+	for _, p := range n.Predicates {
+		if strings.Contains(p.Raw, mark) {
+			return true
+		}
+	}
+	for _, dv := range op.child("DefinedValues").all("DefinedValue") {
+		if so := dv.child("ScalarOperator"); so != nil && strings.Contains(so.str("ScalarString"), mark) {
+			return true
+		}
+	}
+	return false
 }

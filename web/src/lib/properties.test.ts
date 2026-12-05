@@ -69,10 +69,55 @@ describe('groupProperties', () => {
 
   it('finds EstimateRebinds with the filter, and copies a group as text', () => {
     const groups = groupProperties(node(rp, 11), rp);
-    const found = filterGroups(groups, 'estimaterebinds');
+    const found = filterGroups(groups, 'estimaterebinds').filter((g) => g.name !== 'Summary');
     expect(found.flatMap((g) => g.rows.map((r) => r.label))).toEqual(['Estimated rebinds']);
     expect(groupText(found[0])).toContain('Estimated rebinds');
     expect(panelText(node(rp, 11), groups)).toContain('Per-thread counters');
+  });
+});
+
+describe('fix round 1', () => {
+  const ks = plans.keyset.statements.find((s) => s.nodes.length > 0)!;
+  const rowOf = (n: Node, st: Statement, group: string, label: string) =>
+    groupProperties(n, st).find((g) => g.name === group)!.rows.find((r) => r.label === label);
+
+  it('labels the data size estimated without actual rows, and says what it is with them', () => {
+    expect(ks.type).toBe('estimated');
+    expect(rowOf(node(ks, 0), ks, 'Rows and executions', 'Data size')!.note).toBe('estimated');
+    expect(rowOf(node(rp, 13), rp, 'Rows and executions', 'Data size')!.note).toBe('actual rows × estimated row size');
+  });
+
+  it('shows no measured time row on an estimated plan', () => {
+    expect(groupProperties(node(ks, 0), ks).find((g) => g.name === 'Time and CPU')!.rows).toEqual([]);
+    expect(rowOf(node(rp, 13), rp, 'Time and CPU', 'Self elapsed')).toBeDefined();
+  });
+
+  it('links each output column to the operator Go names', () => {
+    const out = groupProperties(node(rp, 0), rp).find((g) => g.name === 'Output list and defined values')!.rows.filter((r) => r.label === 'Output column');
+    expect(out.map((r) => r.nodeLink)).toEqual([9, 3, 4]);
+    const moved = { ...node(rp, 0), outputSources: [12, -1, 7] };
+    const out2 = groupProperties(moved, rp).find((g) => g.name === 'Output list and defined values')!.rows.filter((r) => r.label === 'Output column');
+    expect(out2.map((r) => r.nodeLink)).toEqual([12, undefined, 7]);
+  });
+
+  it('highlights an implicit conversion from the Go flag, not from the text', () => {
+    expect(highlight(node(rp, 3), none, []).has('Implicit conversion')).toBe(true);
+    expect(highlight(node(rp, 12), none, []).has('Implicit conversion')).toBe(false);
+    const textOnly = { ...node(rp, 13), implicitConversion: false, predicates: [{ kind: 'residual', raw: 'a=CONVERT_IMPLICIT(int,[b],0)', formatted: '' }] };
+    expect(highlight(textOnly, none, []).has('Implicit conversion')).toBe(false);
+  });
+
+  it('marks the busiest thread the API names, even when another has more rows', () => {
+    const n = { ...node(rp, 11), busiestThread: 3 };
+    const t = groupProperties(n, rp).find((g) => g.name === 'Parallelism and per-thread counters')!.threads!;
+    expect(t.filter((r) => r.busiest).map((r) => r.thread)).toEqual([3]);
+  });
+
+  it('keeps the whole Summary under any filter', () => {
+    const groups = groupProperties(node(rp, 11), rp);
+    const found = filterGroups(groups, 'zzz');
+    expect(found.map((g) => g.name)).toEqual(['Summary']);
+    expect(found[0].rows).toEqual(groups[0].rows);
   });
 });
 

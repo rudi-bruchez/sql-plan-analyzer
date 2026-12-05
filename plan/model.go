@@ -215,9 +215,17 @@ type Node struct {
 	BusiestThread *int `json:"busiestThread"`
 	// OutputList holds the columns of the RelOp's OutputList, written as
 	// SSMS writes them (columnRef).
-	OutputList []string    `json:"outputList"`
-	Warnings   []Warning   `json:"warnings"`
-	Attributes []Attribute `json:"attributes"`
+	OutputList []string `json:"outputList"`
+	// OutputSources gives, for each OutputList column, the id of the
+	// operator below that produces it: the deepest descendant whose own
+	// OutputList holds the same column (the first in pre-order on a tie),
+	// -1 when no descendant outputs it (the node reads or defines it).
+	OutputSources []int `json:"outputSources"`
+	// ImplicitConversion: a predicate or a defined value of the node holds
+	// CONVERT_IMPLICIT (spec 9.5 highlights it).
+	ImplicitConversion bool        `json:"implicitConversion"`
+	Warnings           []Warning   `json:"warnings"`
+	Attributes         []Attribute `json:"attributes"`
 }
 
 // NewNode returns a node with ParentID -1 and empty slices.
@@ -455,6 +463,9 @@ func (n Node) MarshalJSON() ([]byte, error) {
 	}
 	if a.OutputList == nil {
 		a.OutputList = []string{}
+	}
+	if a.OutputSources == nil {
+		a.OutputSources = []int{}
 	}
 	if a.Warnings == nil {
 		a.Warnings = []Warning{}

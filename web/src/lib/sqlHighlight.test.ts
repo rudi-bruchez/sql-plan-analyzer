@@ -36,3 +36,10 @@ it('gives back the text exactly when the tokens are joined', () => {
     expect(tokenize(s).map((t) => t.text).join('')).toBe(s);
   }
 });
+
+it('reads unquoted non-ASCII names as identifiers', () => {
+  expect(tokenize('имя = N\'é\'').filter((t) => t.kind !== 'other')).toEqual([
+    { kind: 'ident', text: 'имя' },
+    { kind: 'string', text: "N'é'" },
+  ]);
+});

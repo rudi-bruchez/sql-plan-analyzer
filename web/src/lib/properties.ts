@@ -132,6 +132,7 @@ export function groupProperties(n: Node, st: Statement, basis: CostBasis = DEFAU
   add('Summary', one('Operator', ['PhysicalOp', 'LogicalOp'], n.logicalOp && n.logicalOp !== n.physicalOp ? `${n.physicalOp} (${n.logicalOp})` : n.physicalOp));
   if (n.object) add('Summary', one('Object', ['Object', 'Alias'], n.alias ? `${n.object} as ${n.alias}` : n.object));
   if (n.index) add('Summary', one('Index', ['Index'], n.index));
+  if (n.implicitConversion) add('Summary', one('Implicit conversion', ['implicitConversion'], 'yes', { note: 'CONVERT_IMPLICIT in a predicate or a defined value' }));
   add('Summary', one('Execution mode', ['EstimatedExecutionMode', 'ActualExecutionMode'], [n.estimatedMode, n.actualMode].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' / ') || NA));
   if (!estimated) {
     add('Summary', one('Self elapsed', ['selfElapsedMs'], ms(n.selfElapsedMs), { note: 'measured' }));
@@ -171,14 +172,19 @@ export function groupProperties(n: Node, st: Statement, basis: CostBasis = DEFAU
   add('Rows and executions', one('Not executed', ['notExecuted'], yesNo(n.notExecuted)));
   add('Rows and executions', one('Table cardinality', ['TableCardinality'], count(n.tableCardinality)));
   add('Rows and executions', one('Average row size', ['AvgRowSize'], bytes(n.avgRowSize)));
-  add('Rows and executions', one('Data size', ['dataBytes'], bytes(n.dataBytes), { note: 'measured' }));
+  // Go computes the size from actual rows when the node has them, from
+  // estimated rows otherwise; the row size is always the estimate.
+  add('Rows and executions', one('Data size', ['dataBytes'], bytes(n.dataBytes), { note: n.actualTotalRows === null ? 'estimated' : 'actual rows × estimated row size' }));
 
-  add('Time and CPU', one('Self elapsed', ['selfElapsedMs'], ms(n.selfElapsedMs), { note: 'measured' }));
-  add('Time and CPU', one('Self CPU', ['selfCpuMs'], ms(n.selfCpuMs), { note: 'measured' }));
-  add('Time and CPU', one('Actual %', ['cpuShare', 'ioShare', 'combinedShare'], share(costShare(n, basis, false)), { note: `measured, on ${BASIS_WORDS[basis]}` }));
-  add('Time and CPU', one('Subtree elapsed', ['segmentElapsedMs'], ms(n.segmentElapsedMs), { note: 'measured' }));
-  add('Time and CPU', one('Subtree CPU', ['segmentCpuMs'], ms(n.segmentCpuMs), { note: 'measured' }));
-  if (n.exchange) {
+  // Measured values only exist on an actual plan.
+  if (!estimated) {
+    add('Time and CPU', one('Self elapsed', ['selfElapsedMs'], ms(n.selfElapsedMs), { note: 'measured' }));
+    add('Time and CPU', one('Self CPU', ['selfCpuMs'], ms(n.selfCpuMs), { note: 'measured' }));
+    add('Time and CPU', one('Actual %', ['cpuShare', 'ioShare', 'combinedShare'], share(costShare(n, basis, false)), { note: `measured, on ${BASIS_WORDS[basis]}` }));
+    add('Time and CPU', one('Subtree elapsed', ['segmentElapsedMs'], ms(n.segmentElapsedMs), { note: 'measured' }));
+    add('Time and CPU', one('Subtree CPU', ['segmentCpuMs'], ms(n.segmentCpuMs), { note: 'measured' }));
+  }
+  if (!estimated && n.exchange) {
     add('Time and CPU', one('Exchange elapsed (raw counter)', ['ActualElapsedms'], ms(n.exchangeRawElapsedMs), { note: 'not a self time' }));
     add('Time and CPU', one('Unexplained exchange wait', ['unexplainedExchangeWaitMs'], ms(n.unexplainedExchangeWaitMs)));
   }
@@ -191,17 +197,20 @@ export function groupProperties(n: Node, st: Statement, basis: CostBasis = DEFAU
   add('I/O', one('Segment skips', ['SegmentSkips'], count(n.segmentSkips)));
 
   const exprs = st.tabs.expressions;
-  for (const col of n.outputList) {
+  n.outputList.forEach((col, i) => {
     const bare = col.replace(/^\[|\]$/g, '');
     const e = exprs.find((x) => x.name === bare);
+    // The operator below that produces the column, decided by Go.
+    const from = n.outputSources[i] ?? -1;
     add('Output list and defined values', {
       label: 'Output column',
       names: ['OutputList'],
       value: col,
       muted: false,
-      ...(e ? { expr: e.name, exprText: e.text, nodeLink: e.nodeId !== n.id ? e.nodeId : undefined } : {}),
+      ...(e ? { expr: e.name, exprText: e.text } : {}),
+      ...(from >= 0 ? { nodeLink: from } : {}),
     });
-  }
+  });
   for (const e of exprs.filter((x) => x.nodeId === n.id)) {
     add('Output list and defined values', { label: 'Defined value', names: ['DefinedValues', e.name], value: `${e.name} = ${e.text}`, expr: e.name, exprText: e.text, sql: true, muted: false });
   }
@@ -264,11 +273,7 @@ export const RULES: { why: string; labels: (n: Node) => string[]; when: (n: Node
     labels: (n) => n.warnings.filter((w) => /Spill/.test(w.kind)).map((w) => `Warning: ${w.kind}`),
     when: (n, d) => d.spillNodeIds.includes(n.id),
   },
-  {
-    why: 'an implicit conversion',
-    labels: (n) => n.predicates.filter((p) => p.raw.includes('CONVERT_IMPLICIT')).map((p) => PREDICATE_LABELS[p.kind] ?? p.kind),
-    when: () => true,
-  },
+  { why: 'an implicit conversion', labels: () => ['Implicit conversion'], when: (n) => n.implicitConversion },
   {
     why: 'a thread with most of the work',
     labels: () => ['Per-thread counters'],
@@ -286,12 +291,16 @@ function matches(p: Prop, q: string): boolean {
   return [p.label, ...p.names, p.value, p.estimated, p.actual, p.raw].some((s) => s !== undefined && s.toLowerCase().includes(q));
 }
 
-/** The groups with only the rows whose name or value contains q (any case); empty groups dropped. */
+/**
+ * The groups with only the rows whose name or value contains q (any case);
+ * empty groups dropped. The Summary is always kept whole (spec 9.5: always
+ * visible).
+ */
 export function filterGroups(groups: Group[], q: string): Group[] {
   const t = q.trim().toLowerCase();
   if (!t) return groups;
   return groups
-    .map((g) => ({ ...g, rows: g.rows.filter((p) => matches(p, t)), threads: g.threads && g.name.toLowerCase().includes(t) ? g.threads : undefined }))
+    .map((g) => g.name === 'Summary' ? g : ({ ...g, rows: g.rows.filter((p) => matches(p, t)), threads: g.threads && g.name.toLowerCase().includes(t) ? g.threads : undefined }))
     .filter((g) => g.rows.length > 0 || (g.threads && g.threads.length > 0));
 }
 

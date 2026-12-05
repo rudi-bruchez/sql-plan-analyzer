@@ -14,10 +14,11 @@ export interface Token {
 
 // In order: comment, string (N'...' with doubled quotes), parameter or
 // variable, number (decimal, exponent, or 0x), bracketed or quoted name,
-// word, then anything else one character at a time. A string is matched
+// word (letters of any script: the u flag makes \p{L} work), then anything
+// else one character at a time. A string is matched
 // before a comment can start inside it, so 'a -- b' stays one string.
 const PATTERN =
-  /(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|(N?'(?:[^']|'')*'?)|(@@?[\w#$]+)|(\b0x[0-9A-Fa-f]*|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(\[(?:[^\]]|\]\])*\]?|"(?:[^"]|"")*"?)|([A-Za-z_#][\w#$]*)|([\s\S])/g;
+  /(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|(N?'(?:[^']|'')*'?)|(@@?[\w#$]+)|(\b0x[0-9A-Fa-f]*|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(\[(?:[^\]]|\]\])*\]?|"(?:[^"]|"")*"?)|([\p{L}_#][\p{L}\p{N}_#$]*)|([\s\S])/gu;
 
 /** Words that are functions even without a parenthesis after them. */
 const FUNCTIONS = new Set(['convert_implicit', 'convert', 'cast', 'isnull', 'coalesce', 'getdate', 'getutcdate']);

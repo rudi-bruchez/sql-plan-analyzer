@@ -30,7 +30,8 @@
   const basis = $derived((($settings.costBasis as CostBasis | undefined) ?? DEFAULT_COST_BASIS) as CostBasis);
   const groups = $derived(node && st ? groupProperties(node, st, basis) : []);
   const shown = $derived(
-    filterGroups(groups, filter).map((g) => ({ ...g, rows: hideDefaults ? g.rows.filter((r) => !r.muted) : g.rows })),
+    // The Summary stays whole: spec 9.5 makes it always visible.
+    filterGroups(groups, filter).map((g) => ({ ...g, rows: hideDefaults && g.name !== 'Summary' ? g.rows.filter((r) => !r.muted) : g.rows })),
   );
   const marks = $derived(
     node && resp && st
@@ -88,12 +89,16 @@
         {#if g.rows.length || g.threads?.length}
           <section class="group" class:summary={g.name === 'Summary'} class:alerts={g.name === 'Warnings and findings'}>
             <div class="ghead">
-              <button type="button" class="fold" onclick={() => (folded[g.name] = !folded[g.name])} aria-expanded={!folded[g.name]}>
-                {folded[g.name] ? '▸' : '▾'} {g.name}
-              </button>
+              {#if g.name === 'Summary'}
+                <span class="fold">{g.name}</span>
+              {:else}
+                <button type="button" class="fold" onclick={() => (folded[g.name] = !folded[g.name])} aria-expanded={!folded[g.name]}>
+                  {folded[g.name] ? '▸' : '▾'} {g.name}
+                </button>
+              {/if}
               <button type="button" class="small" onclick={() => copy(groupText(g), g.name)} title="Copy this group as text">Copy</button>
             </div>
-            {#if !folded[g.name]}
+            {#if g.name === 'Summary' || !folded[g.name]}
               {#each g.rows as p, i (rowKey(g.name, i))}
                 {#if p.estimated !== undefined && i === g.rows.findIndex((r) => r.estimated !== undefined)}
                   <div class="row colhead"><span></span><span>Estimated</span><span>Actual</span><span></span></div>
@@ -146,7 +151,7 @@
                 <table class="threads" class:hot={marks.has('Per-thread counters')}>
                   <thead><tr><th>Thread</th><th>Rows</th><th>Elapsed</th><th>CPU</th><th>Reads</th></tr></thead>
                   <tbody>
-                    {#each g.threads as t (t.thread)}
+                    {#each g.threads as t, k (k)}
                       <tr class:busiest={t.busiest} class:coordinator={t.coordinator}>
                         <td>{t.thread}{#if t.coordinator}<span class="tag">coordinator</span>{/if}{#if t.busiest}<span class="tag busy">busiest</span>{/if}</td>
                         <td class="num"><span class="bar" style:width={barPercent(false, t.rows, maxRows) + '%'}></span><span class="n">{count(t.rows)}</span></td>

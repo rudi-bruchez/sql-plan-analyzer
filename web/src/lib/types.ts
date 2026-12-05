@@ -139,6 +139,10 @@ export interface Node {
   busiestThread: number | null;
   /** The OutputList columns, as SSMS writes them. */
   outputList: string[];
+  /** For each outputList column, the operator below that produces it (Go decides); -1 for none. */
+  outputSources: number[];
+  /** A predicate or a defined value holds CONVERT_IMPLICIT (Go decides). */
+  implicitConversion: boolean;
   warnings: Warning[];
   attributes: Attribute[];
 }
