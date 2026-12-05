@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -374,17 +375,84 @@ type StatementSummary struct {
 	SpillCount int `json:"spillCount"`
 	// EstimatedCostShare is the statement's estimated cost over the sum of
 	// the estimated costs of the plan's statements; null when that sum is 0.
-	EstimatedCostShare *float64       `json:"estimatedCostShare"`
-	Waits              []plan.Wait    `json:"waits"`
-	Warnings           []plan.Warning `json:"warnings"`
+	EstimatedCostShare *float64 `json:"estimatedCostShare"`
+	// ElapsedShare is the statement's elapsed time over the batch elapsed
+	// (PlanSummary.ElapsedMs); null when either is missing or the total is 0.
+	ElapsedShare *float64       `json:"elapsedShare"`
+	Waits        []plan.Wait    `json:"waits"`
+	Warnings     []plan.Warning `json:"warnings"`
 }
 
-// PlanSummary is the plan header and its statements.
+// PlanSummary is the plan header and its statements, with the batch
+// totals the Overview shows when the root of the statements tree is
+// selected (spec 9.6).
 type PlanSummary struct {
 	ID         string             `json:"id"`
 	Name       string             `json:"name"`
 	Engine     plan.Engine        `json:"engine"`
 	Statements []StatementSummary `json:"statements"`
+	// ElapsedMs and CPUMs sum the statements that have a measured time,
+	// null when none has (the plan list's rule).
+	ElapsedMs *float64 `json:"elapsedMs"`
+	CPUMs     *float64 `json:"cpuMs"`
+	// Waits adds up the waits of every statement by wait type, longest
+	// first; WaitTotalMs is their sum (null without waits) and WaitRatio
+	// that sum over ElapsedMs, a ratio and never a share (spec 8.1.5).
+	Waits       []plan.Wait `json:"waits"`
+	WaitTotalMs *float64    `json:"waitTotalMs"`
+	WaitRatio   *float64    `json:"waitRatio"`
+}
+
+// batchTotals fills the batch totals of ps and each statement's
+// ElapsedShare from its statements.
+func batchTotals(ps *PlanSummary) {
+	sum := func(get func(s *StatementSummary) *float64) *float64 {
+		var total float64
+		measured := false
+		for i := range ps.Statements {
+			if v := get(&ps.Statements[i]); v != nil {
+				total += *v
+				measured = true
+			}
+		}
+		if !measured {
+			return nil
+		}
+		return &total
+	}
+	ps.ElapsedMs = sum(func(s *StatementSummary) *float64 { return s.ElapsedMs })
+	ps.CPUMs = sum(func(s *StatementSummary) *float64 { return s.CPUMs })
+	ps.Waits = []plan.Wait{}
+	at := map[string]int{}
+	var waited float64
+	for _, s := range ps.Statements {
+		for _, w := range s.Waits {
+			waited += w.TimeMs
+			i, ok := at[w.Type]
+			if !ok {
+				at[w.Type] = len(ps.Waits)
+				ps.Waits = append(ps.Waits, plan.Wait{Type: w.Type})
+				i = len(ps.Waits) - 1
+			}
+			ps.Waits[i].TimeMs += w.TimeMs
+			ps.Waits[i].Count += w.Count
+		}
+	}
+	slices.SortStableFunc(ps.Waits, func(a, b plan.Wait) int { return cmp.Compare(b.TimeMs, a.TimeMs) })
+	if len(ps.Waits) > 0 {
+		ps.WaitTotalMs = &waited
+		if ps.ElapsedMs != nil && *ps.ElapsedMs > 0 {
+			r := waited / *ps.ElapsedMs
+			ps.WaitRatio = &r
+		}
+	}
+	for i := range ps.Statements {
+		s := &ps.Statements[i]
+		if s.ElapsedMs != nil && ps.ElapsedMs != nil && *ps.ElapsedMs > 0 {
+			v := *s.ElapsedMs / *ps.ElapsedMs
+			s.ElapsedShare = &v
+		}
+	}
 }
 
 // firstLine returns the first line of text that is not blank, trimmed.
@@ -439,6 +507,7 @@ func (s *Server) getPlan(w http.ResponseWriter, r *http.Request) {
 		ps.Statements[i] = summarize(st)
 		ps.Statements[i].EstimatedCostShare = shares[i]
 	}
+	batchTotals(&ps)
 	writeJSON(w, http.StatusOK, ps)
 }
 

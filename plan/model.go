@@ -73,34 +73,47 @@ type Statement struct {
 	// Operations, Overview, text output): counters consistent and the value
 	// at least 0. A small negative value from rounding is never shown
 	// (spec 8.1.2).
-	UnattributedCPUListed bool           `json:"unattributedCpuListed"`
-	CountersInconsistent  bool           `json:"countersInconsistent"`
-	ArithmeticWarning     bool           `json:"arithmeticWarning"`
-	ShareBasis            string         `json:"shareBasis"`
-	Attributes            []Attribute    `json:"attributes"`
-	Waits                 []Wait         `json:"waits"`
-	Memory                *MemoryGrant   `json:"memory"`
-	StatsUsage            []StatsUsage   `json:"statsUsage"`
-	Parameters            []Parameter    `json:"parameters"`
-	MissingIndexes        []MissingIndex `json:"missingIndexes"`
-	Warnings              []Warning      `json:"warnings"`
-	Findings              []Finding      `json:"findings"`
-	Tabs                  Tabs           `json:"tabs"`
+	UnattributedCPUListed bool        `json:"unattributedCpuListed"`
+	CountersInconsistent  bool        `json:"countersInconsistent"`
+	ArithmeticWarning     bool        `json:"arithmeticWarning"`
+	ShareBasis            string      `json:"shareBasis"`
+	Attributes            []Attribute `json:"attributes"`
+	Waits                 []Wait      `json:"waits"`
+	// WaitTotalMs is the sum of the wait times; nil when the plan reports
+	// no wait. WaitRatio is that total over ElapsedMs (spec 8.1.5): waits
+	// add up over threads, so it can exceed 1 and is never a share of the
+	// elapsed time; nil without waits or without a positive elapsed time.
+	WaitTotalMs *float64 `json:"waitTotalMs"`
+	WaitRatio   *float64 `json:"waitRatio"`
+	// PlanForced: QueryPlan UsePlan="1", a plan forced by a USE PLAN hint
+	// or by Query Store; the plan does not say which (spec 9.6).
+	PlanForced bool         `json:"planForced"`
+	Memory     *MemoryGrant `json:"memory"`
+	// MemoryOperators are the operators with a memory fraction (sorts,
+	// hashes, exchanges, spools), in node order, for the Overview.
+	MemoryOperators []MemoryOperator `json:"memoryOperators"`
+	StatsUsage      []StatsUsage     `json:"statsUsage"`
+	Parameters      []Parameter      `json:"parameters"`
+	MissingIndexes  []MissingIndex   `json:"missingIndexes"`
+	Warnings        []Warning        `json:"warnings"`
+	Findings        []Finding        `json:"findings"`
+	Tabs            Tabs             `json:"tabs"`
 }
 
 // NewStatement returns a statement with ParentIndex -1 and empty slices.
 func NewStatement() *Statement {
 	return &Statement{
-		ParentIndex:    -1,
-		Nodes:          []*Node{},
-		Attributes:     []Attribute{},
-		Waits:          []Wait{},
-		StatsUsage:     []StatsUsage{},
-		Parameters:     []Parameter{},
-		MissingIndexes: []MissingIndex{},
-		Warnings:       []Warning{},
-		Findings:       []Finding{},
-		Tabs:           NewTabs(),
+		ParentIndex:     -1,
+		Nodes:           []*Node{},
+		Attributes:      []Attribute{},
+		Waits:           []Wait{},
+		StatsUsage:      []StatsUsage{},
+		Parameters:      []Parameter{},
+		MissingIndexes:  []MissingIndex{},
+		MemoryOperators: []MemoryOperator{},
+		Warnings:        []Warning{},
+		Findings:        []Finding{},
+		Tabs:            NewTabs(),
 	}
 }
 
@@ -313,6 +326,21 @@ type MemoryGrant struct {
 	GrantWaitTimeMs      *float64 `json:"grantWaitTimeMs"`
 	LastRequestedMemory  *float64 `json:"lastRequestedMemory"`
 	FeedbackAdjusted     string   `json:"feedbackAdjusted"`
+	// UsedFraction is MaxUsedMemory over GrantedMemory (measured); nil
+	// when either is missing or nothing was granted.
+	UsedFraction *float64 `json:"usedFraction"`
+}
+
+// MemoryOperator is an operator that takes part of the memory grant: its
+// memory fractions as the plan gives them, the memory it used summed over
+// threads (UsedMemoryGrant, KB, actual plans only) and that use over the
+// statement's granted memory.
+type MemoryOperator struct {
+	NodeID         int      `json:"nodeId"`
+	FractionInput  *float64 `json:"fractionInput"`
+	FractionOutput *float64 `json:"fractionOutput"`
+	UsedKB         *float64 `json:"usedKb"`
+	UsedOfGrant    *float64 `json:"usedOfGrant"`
 }
 
 // StatsUsage is one statistics object used by the optimizer.
@@ -438,6 +466,9 @@ func (s Statement) MarshalJSON() ([]byte, error) {
 	}
 	if a.Parameters == nil {
 		a.Parameters = []Parameter{}
+	}
+	if a.MemoryOperators == nil {
+		a.MemoryOperators = []MemoryOperator{}
 	}
 	if a.MissingIndexes == nil {
 		a.MissingIndexes = []MissingIndex{}

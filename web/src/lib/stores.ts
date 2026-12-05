@@ -14,6 +14,11 @@ export const currentPlanId = writable<string | null>(null);
 export const summary = writable<PlanSummary | null>(null);
 /** The selected statement's index, or null. */
 export const currentStatementIndex = writable<number | null>(null);
+/**
+ * The root of the statements tree is selected (spec 9.6): the Overview
+ * covers the whole batch. Opening a statement clears it.
+ */
+export const batchSelected = writable<boolean>(false);
 /** The selected statement, loaded in full. */
 export const statement = writable<StatementResponse | null>(null);
 /** The selected operator, or null. */
@@ -134,6 +139,7 @@ export async function refreshPlans(): Promise<void> {
 }
 
 function clearPlan(): void {
+  batchSelected.set(false);
   currentPlanId.set(null);
   summary.set(null);
   clearStatement();
@@ -185,6 +191,7 @@ export async function openStatement(n: number, keep = false): Promise<void> {
   const id = get(currentPlanId);
   if (id === null) return;
   const req = ++statementRequest;
+  batchSelected.set(false);
   currentStatementIndex.set(n);
   if (!keep) {
     selectedNodeId.set(null);

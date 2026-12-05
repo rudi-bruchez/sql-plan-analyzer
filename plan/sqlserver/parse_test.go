@@ -539,3 +539,104 @@ func TestImplicitConversionSeek(t *testing.T) {
 		t.Errorf("index spool with CONVERT_IMPLICIT in SeekPredicateNew: ImplicitConversion false, want true")
 	}
 }
+
+// fval prints a *float64 as its value, or nil.
+func fval(p *float64) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// attrMap returns a statement's attributes by name.
+func attrMap(st *plan.Statement) map[string]string {
+	m := map[string]string{}
+	for _, a := range st.Attributes {
+		m[a.Name] = a.Value
+	}
+	return m
+}
+
+// TestOverviewValues: what the Overview reads from a statement (spec 9.6).
+// compute_scalar_pass_through: one wait, CXSYNC_PORT 25 ms (6 waits), in a
+// 20 ms statement, so a ratio of 1.25; ThreadStat Branches 2, UsedThreads 3,
+// 4 threads reserved on NUMA node 0; three StatisticsInfo; MaxUsedMemory
+// 1064 of GrantedMemory 6808; nodes 5 and 9 have memory fractions, node 5
+// used 536 + 440 KB over its threads.
+func TestOverviewValues(t *testing.T) {
+	st := readFile(t, testcorpus.Find(t, "compute_scalar_pass_through.sqlplan")).Statements[0]
+	if len(st.Waits) != 1 || st.Waits[0] != (plan.Wait{Type: "CXSYNC_PORT", TimeMs: 25, Count: 6}) {
+		t.Errorf("waits %+v, want one CXSYNC_PORT 25 ms 6 waits", st.Waits)
+	}
+	if st.WaitTotalMs == nil || *st.WaitTotalMs != 25 {
+		t.Errorf("waitTotalMs %v, want 25", fval(st.WaitTotalMs))
+	}
+	if st.WaitRatio == nil || math.Abs(*st.WaitRatio-25.0/20) > 1e-12 {
+		t.Errorf("waitRatio %v, want 1.25", fval(st.WaitRatio))
+	}
+	if st.PlanForced {
+		t.Error("planForced on a plan without UsePlan")
+	}
+	a := attrMap(st)
+	for k, want := range map[string]string{
+		"ThreadStat.Branches": "2", "ThreadStat.UsedThreads": "3", "ThreadStat.ThreadReservation[0].ReservedThreads": "4",
+		"Statement.StatementOptmLevel": "FULL", "Statement.CardinalityEstimationModelVersion": "160",
+		"Statement.RetrievedFromCache": "false", "SetOptions.ARITHABORT": "false", "SetOptions.ANSI_NULLS": "true",
+		"ShowPlanXML.Build": "16.0.4265.3",
+	} {
+		if a[k] != want {
+			t.Errorf("%s = %q, want %q", k, a[k], want)
+		}
+	}
+	if _, ok := a["Statement.StatementText"]; ok {
+		t.Error("the statement text is kept as an attribute too")
+	}
+	if len(st.StatsUsage) != 3 || st.StatsUsage[0].Table != "[Elearning].[Activite]" || st.StatsUsage[0].Name != "[nix_activite_inscription]" ||
+		st.StatsUsage[0].SamplingPercent == nil || *st.StatsUsage[0].SamplingPercent != 2.88467 {
+		t.Errorf("statsUsage %+v", st.StatsUsage)
+	}
+	if f := st.Memory.UsedFraction; f == nil || math.Abs(*f-1064.0/6808) > 1e-12 {
+		t.Errorf("memory usedFraction %v, want 1064/6808", fval(f))
+	}
+	var ids []int
+	for _, m := range st.MemoryOperators {
+		ids = append(ids, m.NodeID)
+	}
+	if !slices.Equal(ids, []int{5, 9}) {
+		t.Fatalf("memory operators %v, want [5 9]", ids)
+	}
+	m := st.MemoryOperators[0]
+	if m.FractionOutput == nil || *m.FractionOutput != 0.993151 || m.UsedKB == nil || *m.UsedKB != 976 ||
+		m.UsedOfGrant == nil || math.Abs(*m.UsedOfGrant-976.0/6808) > 1e-12 {
+		t.Errorf("node 5 memory %+v", m)
+	}
+}
+
+// TestOverviewCompilationNames: the plan guide, Query Store hint,
+// dispatcher and forced plan names recorded in lab/capture/README.md.
+func TestOverviewCompilationNames(t *testing.T) {
+	get := func(rel string) *plan.Statement {
+		return readFile(t, testcorpus.Path(t, rel)).Statements[0]
+	}
+	if st := get("lab/capture/forced_qs.sqlplan"); !st.PlanForced {
+		t.Error("forced_qs: planForced false, want true (UsePlan=1)")
+	}
+	if st := get("lab/capture/use_plan.sqlplan"); !st.PlanForced {
+		t.Error("use_plan: planForced false, want true (UsePlan=1)")
+	}
+	if a := attrMap(get("lab/capture/plan_guide.sqlplan")); a["Statement.PlanGuideName"] != "pg_spa_maxdop" || a["Statement.PlanGuideDB"] != "spa_lab_capture" {
+		t.Errorf("plan_guide: PlanGuideName %q, PlanGuideDB %q", a["Statement.PlanGuideName"], a["Statement.PlanGuideDB"])
+	}
+	if a := attrMap(get("lab/capture/qs_hint.sqlplan")); a["Statement.QueryStoreStatementHintSource"] != "User" || a["Statement.QueryStoreStatementHintText"] == "" {
+		t.Errorf("qs_hint: hint source %q, text %q", a["Statement.QueryStoreStatementHintSource"], a["Statement.QueryStoreStatementHintText"])
+	}
+	a := attrMap(get("lab/capture/psp_dispatcher.sqlplan"))
+	if a["Dispatcher.ParameterSensitivePredicate[0].LowBoundary"] != "100" || a["Dispatcher.ParameterSensitivePredicate[0].HighBoundary"] != "1e+06" ||
+		!strings.Contains(a["Dispatcher.ParameterSensitivePredicate[0].Predicate"], "[CustomerId]=[@c]") {
+		t.Errorf("psp_dispatcher: %v", a)
+	}
+	tf := attrMap(readFile(t, testcorpus.Find(t, "issue_39.sqlplan")).Statements[0])
+	if tf["TraceFlags.Compile"] == "" || tf["TraceFlags.Runtime"] == "" {
+		t.Errorf("issue_39: trace flags compile %q, runtime %q", tf["TraceFlags.Compile"], tf["TraceFlags.Runtime"])
+	}
+}

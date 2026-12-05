@@ -35,6 +35,12 @@ export interface Prop {
   severity?: Severity;
   /** A note after the label: "estimate", "measured", "basis". */
   note?: string;
+  /** Overview: the length of a bar, 0 to 1. */
+  bar?: number;
+  /** Overview: a tab the row opens (missing indexes). */
+  tab?: string;
+  /** Overview of a batch: the statement the row opens. */
+  statement?: number;
 }
 
 export interface ThreadRow {

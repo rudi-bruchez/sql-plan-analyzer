@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -44,6 +45,7 @@ func Read(r io.Reader, source string) (*plan.Plan, error) {
 		return nil, fmt.Errorf("%s: %w", source, err)
 	}
 	b := &builder{p: &plan.Plan{Engine: plan.EngineSQLServer, Source: source, Statements: []*plan.Statement{}}, qps: map[*plan.Statement]*elem{}, defines: map[*plan.Node]map[string]bool{}}
+	b.build = root.str("Build")
 	for _, seq := range root.all("BatchSequence") {
 		for _, batch := range seq.all("Batch") {
 			for _, stmts := range batch.all("Statements") {
@@ -57,6 +59,7 @@ func Read(r io.Reader, source string) (*plan.Plan, error) {
 		computeSelfTimes(st)
 		computeCosts(st)
 		computeTabs(st, b.qps[st])
+		computeOverview(st)
 	}
 	return b.p, nil
 }
@@ -106,6 +109,14 @@ func (e *elem) numPtr(name string) *float64 {
 func (e *elem) flag(name string) bool {
 	v := e.str(name)
 	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// attrsOrNil returns the attributes of e, nil for a missing element.
+func (e *elem) attrsOrNil() []xml.Attr {
+	if e == nil {
+		return nil
+	}
+	return e.attrs
 }
 
 func (e *elem) child(name string) *elem {
@@ -186,6 +197,9 @@ type builder struct {
 	// defines holds, per node, the columns (as columnRef writes them) that
 	// the DefinedValues of its operator element define.
 	defines map[*plan.Node]map[string]bool
+	// build is the ShowPlanXML Build attribute: the SQL Server build that
+	// produced the plan, kept on every statement for its Overview.
+	build string
 }
 
 // statements reads the statement elements of a Statements element.
@@ -252,8 +266,45 @@ func (b *builder) statement(el *elem, kind string, parent int) *plan.Statement {
 	// gives the statement a ParameterizedText instead.
 	_, hasType := el.attr("StatementParameterizationType")
 	st.AutoParameterized = st.ParameterizationType == "2" || (!hasType && st.ParameterizedText != "")
+	b.statementAttributes(st, el)
 	b.p.Statements = append(b.p.Statements, st)
 	return st
+}
+
+// statementAttributes keeps what the Overview's Compilation group shows
+// (spec 9.6) as statement attributes, beside the QueryPlan.<attribute> ones:
+// the statement element's attributes as Statement.<attribute> (optimization
+// level, cardinality estimation model, plan guide, Query Store hint, the
+// names recorded in lab/capture/README.md), the SET options as
+// SetOptions.<option>, the parameter sensitive plan dispatcher as
+// Dispatcher.ParameterSensitivePredicate[i].<attribute>, and the build as
+// ShowPlanXML.Build. The statement texts are typed fields already.
+func (b *builder) statementAttributes(st *plan.Statement, el *elem) {
+	add := func(name, value string) {
+		st.Attributes = append(st.Attributes, plan.Attribute{Name: name, Value: value, Group: groupOther})
+	}
+	for _, a := range el.attrs {
+		switch a.Name.Local {
+		case "StatementText", "ParameterizedText":
+			continue
+		}
+		add("Statement."+a.Name.Local, a.Value)
+	}
+	for _, a := range el.child("StatementSetOptions").attrsOrNil() {
+		add("SetOptions."+a.Name.Local, a.Value)
+	}
+	for i, p := range el.child("Dispatcher").all("ParameterSensitivePredicate") {
+		pre := fmt.Sprintf("Dispatcher.ParameterSensitivePredicate[%d].", i)
+		for _, a := range p.attrs {
+			add(pre+a.Name.Local, a.Value)
+		}
+		if s := scalarString(p.child("Predicate")); s != "" {
+			add(pre+"Predicate", s)
+		}
+	}
+	if b.build != "" {
+		add("ShowPlanXML.Build", b.build)
+	}
 }
 
 // queryPlan reads a QueryPlan element (nil allowed) into the statement: its
@@ -293,6 +344,49 @@ func (b *builder) queryPlan(st *plan.Statement, qp *elem) {
 			LastRequestedMemory:  mg.numPtr("LastRequestedMemory"),
 			FeedbackAdjusted:     mg.str("IsMemoryGrantFeedbackAdjusted"),
 		}
+	}
+	// WaitStats: one Wait per element, longest first (spec 9.6); showplan
+	// gives no signal time.
+	for _, w := range qp.child("WaitStats").all("Wait") {
+		st.Waits = append(st.Waits, plan.Wait{Type: w.str("WaitType"), TimeMs: w.num("WaitTimeMs"), Count: w.num("WaitCount")})
+	}
+	sort.SliceStable(st.Waits, func(i, j int) bool { return st.Waits[i].TimeMs > st.Waits[j].TimeMs })
+	if ts := qp.child("ThreadStat"); ts != nil {
+		for _, a := range ts.attrs {
+			st.Attributes = append(st.Attributes, plan.Attribute{Name: "ThreadStat." + a.Name.Local, Value: a.Value, Group: groupOther})
+		}
+		for _, r := range ts.all("ThreadReservation") {
+			st.Attributes = append(st.Attributes, plan.Attribute{Name: "ThreadStat.ThreadReservation[" + r.str("NodeId") + "].ReservedThreads", Value: r.str("ReservedThreads"), Group: groupOther})
+		}
+	}
+	// Trace flags: one attribute per kind (compile time or run time), the
+	// flags written "value (scope)" and comma separated.
+	for _, tfs := range qp.all("TraceFlags") {
+		kind := "Runtime"
+		if tfs.flag("IsCompileTime") {
+			kind = "Compile"
+		}
+		var flags []string
+		for _, tf := range tfs.all("TraceFlag") {
+			s := tf.str("Value")
+			if sc := tf.str("Scope"); sc != "" {
+				s += " (" + sc + ")"
+			}
+			flags = append(flags, s)
+		}
+		st.Attributes = append(st.Attributes, plan.Attribute{Name: "TraceFlags." + kind, Value: strings.Join(flags, ", "), Group: groupOther})
+	}
+	for _, si := range qp.child("OptimizerStatsUsage").all("StatisticsInfo") {
+		var parts []string
+		for _, k := range []string{"Schema", "Table"} {
+			if v := si.str(k); v != "" {
+				parts = append(parts, v)
+			}
+		}
+		st.StatsUsage = append(st.StatsUsage, plan.StatsUsage{
+			Table: strings.Join(parts, "."), Name: si.str("Statistics"), LastUpdate: si.str("LastUpdate"),
+			ModificationCount: si.numPtr("ModificationCount"), SamplingPercent: si.numPtr("SamplingPercent"),
+		})
 	}
 	st.Warnings = append(st.Warnings, readWarnings(qp.child("Warnings"), -1)...)
 	st.Parameters = append(st.Parameters, readParameters(qp.child("ParameterList"))...)

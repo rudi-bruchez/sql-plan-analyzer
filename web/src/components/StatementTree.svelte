@@ -3,7 +3,7 @@
   // (spec 9.3): conditions, cursors and their operations nest under their
   // parent; sorting orders siblings and keeps the tree.
   import { count, ms, num, share } from '../lib/format';
-  import { currentStatementIndex, openStatement, summary } from '../lib/stores';
+  import { activeTab, batchSelected, currentStatementIndex, openStatement, summary } from '../lib/stores';
   import type { StatementSummary } from '../lib/types';
 
   type Key =
@@ -113,6 +113,13 @@
     }
   }
 
+  // The root of the tree (spec 9.6): in a multi-statement plan, selecting
+  // it shows the whole batch in the Overview.
+  function selectBatch() {
+    batchSelected.set(true);
+    activeTab.set('Overview');
+  }
+
   function keydown(e: KeyboardEvent, s: StatementSummary) {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -138,9 +145,25 @@
         </tr>
       </thead>
       <tbody>
+        {#if $summary.statements.length > 1}
+          <tr
+            class="root"
+            class:selected={$batchSelected}
+            tabindex="0"
+            onclick={selectBatch}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                selectBatch();
+              }
+            }}
+          >
+            <td class="text" colspan={columns.length}>Whole batch ({$summary.statements.length} statements): overview of all statements</td>
+          </tr>
+        {/if}
         {#each rows as r (r.s.index)}
           <tr
-            class:selected={r.s.index === $currentStatementIndex}
+            class:selected={!$batchSelected && r.s.index === $currentStatementIndex}
             class:empty-plan={r.s.operationCount === 0}
             tabindex="0"
             onclick={() => openStatement(r.s.index)}
@@ -236,6 +259,10 @@
   }
   tr.selected {
     background: var(--selected);
+  }
+  tr.root td.text {
+    font-family: var(--sans);
+    font-weight: 600;
   }
   tr.empty-plan td.text {
     color: var(--muted);

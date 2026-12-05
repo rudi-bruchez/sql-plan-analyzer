@@ -51,7 +51,15 @@ export interface Statement {
   shareBasis: string;
   attributes: Attribute[];
   waits: Wait[];
+  /** Sum of the wait times; null without waits (Go). */
+  waitTotalMs: number | null;
+  /** Wait total over elapsed, a ratio that can exceed 1 (spec 8.1.5); null without waits or elapsed (Go). */
+  waitRatio: number | null;
+  /** QueryPlan UsePlan="1": a USE PLAN hint or Query Store forced the plan (Go). */
+  planForced: boolean;
   memory: MemoryGrant | null;
+  /** Operators with a memory fraction, in node order (Go). */
+  memoryOperators: MemoryOperator[];
   statsUsage: StatsUsage[];
   parameters: Parameter[];
   missingIndexes: MissingIndex[];
@@ -212,6 +220,17 @@ export interface MemoryGrant {
   grantWaitTimeMs: number | null;
   lastRequestedMemory: number | null;
   feedbackAdjusted: string;
+  /** Max used over granted (Go); null when either is missing. */
+  usedFraction: number | null;
+}
+
+/** usedKb sums UsedMemoryGrant over threads; usedOfGrant is that over the granted memory (Go). */
+export interface MemoryOperator {
+  nodeId: number;
+  fractionInput: number | null;
+  fractionOutput: number | null;
+  usedKb: number | null;
+  usedOfGrant: number | null;
 }
 
 export interface StatsUsage {
@@ -359,13 +378,22 @@ export interface StatementSummary {
   spillCount: number;
   /** Estimated cost over the batch total; null when the total is 0. */
   estimatedCostShare: number | null;
+  /** Elapsed over the batch elapsed; null when either is missing (Go). */
+  elapsedShare: number | null;
   waits: Wait[];
   warnings: Warning[];
 }
 
+/** The batch totals are computed by the server (batchTotals); the page shows them. */
 export interface PlanSummary {
   id: string;
   name: string;
   engine: Engine;
   statements: StatementSummary[];
+  elapsedMs: number | null;
+  cpuMs: number | null;
+  /** Waits of all statements added up by type, longest first. */
+  waits: Wait[];
+  waitTotalMs: number | null;
+  waitRatio: number | null;
 }

@@ -642,11 +642,19 @@ func TestPlanSummary(t *testing.T) {
 		"index": "0", "parentIndex": "-1", "kind": `"StmtSimple"`, "type": `"actual"`,
 		"elapsedMs": "574", "cpuMs": "2084", "estimatedCost": "24.6419",
 		"estRows": "301", "actualRows": "301", "operationCount": "13", "warningCount": "0",
-		"waits": "[]", "warnings": "[]",
+		"warnings": "[]",
 	} {
 		if got := string(st[k]); got != want {
 			t.Errorf("statement 0 %s = %s, want %s", k, got, want)
 		}
+	}
+	// The plan's WaitStats, longest first: eight waits, CXPACKET 7,418 ms
+	// (61,714 waits) the longest. Until Task 21 the parser dropped them and
+	// this test asserted an empty list.
+	var waits []plan.Wait
+	json.Unmarshal(st["waits"], &waits)
+	if len(waits) != 8 || waits[0] != (plan.Wait{Type: "CXPACKET", TimeMs: 7418, Count: 61714}) {
+		t.Errorf("statement 0 waits %+v, want 8 waits, CXPACKET 7418 ms first", waits)
 	}
 	var first string
 	json.Unmarshal(st["firstLine"], &first)
@@ -949,5 +957,46 @@ func TestCostSharesZeroTotal(t *testing.T) {
 		if s != nil {
 			t.Errorf("statement %d share %v, want null when the batch total is 0", i, *s)
 		}
+	}
+}
+
+// deref prints a *float64 as its value, or nil.
+func deref(p *float64) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// TestBatchTotals: the batch Overview's totals (spec 9.6) add up the
+// statements that have a value, waits by type, longest first.
+func TestBatchTotals(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	ps := PlanSummary{Statements: []StatementSummary{
+		{Index: 0, ElapsedMs: f(10), CPUMs: f(8), Waits: []plan.Wait{{Type: "CXPACKET", TimeMs: 4, Count: 2}}},
+		{Index: 1, Waits: []plan.Wait{}},
+		{Index: 2, ElapsedMs: f(30), CPUMs: f(20), Waits: []plan.Wait{{Type: "PAGEIOLATCH_SH", TimeMs: 5, Count: 1}, {Type: "CXPACKET", TimeMs: 3, Count: 1}}},
+	}}
+	batchTotals(&ps)
+	if ps.ElapsedMs == nil || *ps.ElapsedMs != 40 || ps.CPUMs == nil || *ps.CPUMs != 28 {
+		t.Errorf("elapsed %v cpu %v, want 40 and 28", deref(ps.ElapsedMs), deref(ps.CPUMs))
+	}
+	want := []plan.Wait{{Type: "CXPACKET", TimeMs: 7, Count: 3}, {Type: "PAGEIOLATCH_SH", TimeMs: 5, Count: 1}}
+	if !slices.Equal(ps.Waits, want) {
+		t.Errorf("waits %+v, want %+v", ps.Waits, want)
+	}
+	if ps.WaitTotalMs == nil || *ps.WaitTotalMs != 12 || ps.WaitRatio == nil || *ps.WaitRatio != 12.0/40 {
+		t.Errorf("wait total %v ratio %v, want 12 and 0.3", deref(ps.WaitTotalMs), deref(ps.WaitRatio))
+	}
+	if s := ps.Statements[2].ElapsedShare; s == nil || *s != 0.75 {
+		t.Errorf("statement 2 elapsedShare %v, want 0.75", deref(s))
+	}
+	if ps.Statements[1].ElapsedShare != nil {
+		t.Error("an unmeasured statement has an elapsed share")
+	}
+	empty := PlanSummary{Statements: []StatementSummary{{Waits: []plan.Wait{}}}}
+	batchTotals(&empty)
+	if empty.ElapsedMs != nil || empty.WaitTotalMs != nil || empty.WaitRatio != nil || empty.Waits == nil {
+		t.Errorf("estimated batch: %+v, want null totals and an empty wait list", empty)
 	}
 }

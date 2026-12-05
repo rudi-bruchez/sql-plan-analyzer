@@ -6,6 +6,7 @@
   import Diagram from './Diagram.svelte';
   import PlanTree from '../tabs/PlanTree.svelte';
   import TopOperations from '../tabs/TopOperations.svelte';
+  import Overview from '../tabs/Overview.svelte';
   import Properties from './Properties.svelte';
   import { dragSize } from '../lib/resize';
   import { activeTab, pinnedNodeIds, selectedNodeId, setSetting, settings, statement } from '../lib/stores';
@@ -132,7 +133,9 @@
       {/if}
     </div>
     {#if !collapsed.tabs}
-      {#if $activeTab === 'Top Ops'}
+      {#if $activeTab === 'Overview'}
+        <div class="body"><Overview /></div>
+      {:else if $activeTab === 'Top Ops'}
         <div class="body"><TopOperations /></div>
       {:else if $activeTab === 'Plan Tree'}
         <div class="body"><PlanTree /></div>
