@@ -50,6 +50,9 @@ func Read(r io.Reader, source string) (*plan.Plan, error) {
 			}
 		}
 	}
+	for _, st := range b.p.Statements {
+		computeRows(st)
+	}
 	return b.p, nil
 }
 

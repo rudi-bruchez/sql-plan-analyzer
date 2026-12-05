@@ -1,0 +1,125 @@
+package sqlserver
+
+import (
+	"math"
+	"testing"
+
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
+	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
+)
+
+// execNode reads a plan file (path relative to testdata/plans/sqlserver) and
+// returns the node with the given id. It fails when no statement, or more
+// than one statement with an operator tree, has that node id.
+func execNode(t *testing.T, rel string, id int) *plan.Node {
+	t.Helper()
+	p := readFile(t, testcorpus.Path(t, rel))
+	var hits []*plan.Node
+	for _, st := range p.Statements {
+		if n := st.Node(id); n != nil {
+			hits = append(hits, n)
+		}
+	}
+	if len(hits) != 1 {
+		t.Fatalf("%s: %d statements have node %d, want exactly 1", rel, len(hits), id)
+	}
+	return hits[0]
+}
+
+func TestEstimatedExecutions(t *testing.T) {
+	n := execNode(t, "lab/panel2/nl_one_per_thread.sqlplan", 6)
+	if n.EstRebinds != 7 {
+		t.Fatalf("node 6 EstRebinds = %v, want 7 (the fixture changed?)", n.EstRebinds)
+	}
+	if n.EstExecutions != 8 {
+		t.Errorf("node 6 EstExecutions = %v, want 8 (1 + EstimateRebinds + EstimateRewinds)", n.EstExecutions)
+	}
+	if want := n.EstRows * 8; n.EstTotalRows != want {
+		t.Errorf("node 6 EstTotalRows = %v, want EstRows x 8 = %v", n.EstTotalRows, want)
+	}
+}
+
+// TestExecutionsByPosition checks logical executions decided by the
+// operator's position (spec 8.1.3). It also pins the Exchange flag that the
+// thread-local rule depends on: row_par16 node 11 is a Repartition Streams,
+// node 10 is not an exchange.
+func TestExecutionsByPosition(t *testing.T) {
+	if n := execNode(t, "lab/panel1/row_par16.sqlplan", 11); !n.Exchange || n.LogicalOp != "Repartition Streams" {
+		t.Errorf("row_par16 node 11: Exchange = %v, LogicalOp = %q, want true, Repartition Streams", n.Exchange, n.LogicalOp)
+	}
+	if n := execNode(t, "lab/panel1/row_par16.sqlplan", 10); n.Exchange {
+		t.Errorf("row_par16 node 10 (%s): Exchange = true, want false", n.PhysicalOp)
+	}
+	cases := []struct {
+		rel  string
+		id   int
+		want float64
+	}{
+		{"lab/panel2/nl_spool_dop16.sqlplan", 5, 16},
+		{"lab/panel2/nl_one_per_thread.sqlplan", 6, 8},
+		{"lab/panel2/nl_two_rows.sqlplan", 6, 2},
+		{"lab/panel2/nl_par_inner.sqlplan", 5, 3},
+		{"corpus/batch_hash_table_build.sqlplan", 8, 1},
+	}
+	for _, c := range cases {
+		n := execNode(t, c.rel, c.id)
+		if n.Executions == nil {
+			t.Errorf("%s node %d: Executions = nil, want %v", c.rel, c.id, c.want)
+			continue
+		}
+		if *n.Executions != c.want {
+			t.Errorf("%s node %d (%s): Executions = %v, want %v", c.rel, c.id, n.PhysicalOp, *n.Executions, c.want)
+		}
+	}
+}
+
+// TestKnownMissSharedScanUnderSerialLoop pins the known miss of spec 8.1.3,
+// inherited from extract.py: a shared parallel scan on the inner side of a
+// serial Nested Loops above a Gather Streams. The true value is 1 execution;
+// the position rule gives 4 (the DOP). Change this test when a rule fixes it.
+func TestKnownMissSharedScanUnderSerialLoop(t *testing.T) {
+	n := execNode(t, "lab/panel2/nl_scalar_then_par.sqlplan", 14)
+	if n.Executions == nil || *n.Executions != 4 {
+		t.Errorf("node 14 (%s): Executions = %v, want 4 (the known miss; the true value is 1)", n.PhysicalOp, ptrStr(n.Executions))
+	}
+}
+
+func TestNoFalseErrorOnExactEstimate(t *testing.T) {
+	n := execNode(t, "lab/panel2/nl_spool_dop16.sqlplan", 5)
+	if n.ErrorFactor == nil {
+		t.Fatalf("node 5: ErrorFactor = nil, want 1")
+	}
+	if math.Abs(*n.ErrorFactor-1) > 0.01 {
+		t.Errorf("node 5: ErrorFactor = %v, want 1 +/- 0.01 (rows per execution against EstRows, not totals)", *n.ErrorFactor)
+	}
+}
+
+// TestNotExecuted: corpus adaptive_join node 4 (Table Scan) reports 0
+// executions on its only thread.
+func TestNotExecuted(t *testing.T) {
+	n := execNode(t, "corpus/adaptive_join.sqlplan", 4)
+	if len(n.Threads) == 0 {
+		t.Fatalf("node 4 has no thread counters (the fixture changed?)")
+	}
+	for _, th := range n.Threads {
+		if th.Executions != 0 {
+			t.Fatalf("node 4 thread %d: %v executions, want 0 (the fixture changed?)", th.Thread, th.Executions)
+		}
+	}
+	if !n.NotExecuted {
+		t.Errorf("node 4: NotExecuted = false, want true")
+	}
+	if n.ActualRowsPerExecution != nil {
+		t.Errorf("node 4: ActualRowsPerExecution = %v, want nil", *n.ActualRowsPerExecution)
+	}
+	if n.ErrorFactor != nil {
+		t.Errorf("node 4: ErrorFactor = %v, want nil", *n.ErrorFactor)
+	}
+}
+
+func ptrStr(p *float64) any {
+	if p == nil {
+		return "nil"
+	}
+	return *p
+}
