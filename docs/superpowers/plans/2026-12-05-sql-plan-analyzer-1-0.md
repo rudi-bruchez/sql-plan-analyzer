@@ -28,6 +28,8 @@ Spec: `docs/SPEC.md` (commit 2d19505 and later). Each implementer reads the spec
 - Strings from a plan are text, never markup. Forbidden in `web/src`: `{@html}`, `bind:innerHTML`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`; no plan value in `href`, `src`, `xlink:href`, `action`.
 - A test that needs a tool (Deno, Chrome, Node, Python) skips with a message when the tool is missing, and fails instead when `SPA_E2E_REQUIRED=1` or `SPA_CHECK_DIST=1` says the run requires it. A skip is never reported as a pass.
 - extract.py 1.6.1, the reference of section 13: `/home/rudi/.claude/plugins/cache/erikdarling/sqlserver-query-plans/1.6.1/skills/query-plan-analysis/scripts/extract.py`. Read only.
+- A serial statement is one with no `Parallelism` operator. Statements are computed in full when a plan is loaded (the spec's "computed on first request" is replaced by eager computation, recorded in the spec).
+- Front-end test fixtures are produced once, in Task 17, by `go run ./cmd/sql-plan-analyzer -format json` on named plans, and committed under `web/src/lib/fixtures/`; they are regenerated whenever the JSON shape changes.
 - If a value this plan asserts (a count, a time, a node id) contradicts what the plan file contains, stop and report the measured value. Never change the code or the assertion to make them agree.
 
 ## Review Focus
@@ -70,7 +72,7 @@ scripts/release.sh                     cross-compiles, checksums
 testdata/plans/sqlserver/corpus/       copy of the public corpus
 testdata/plans/sqlserver/lab/          lab plans of both review panels
 testdata/plans/postgres/lab/           PostgreSQL lab plans, for 1.1
-testdata/plans/PROVENANCE.tsv          one line per plan file: path, source, date
+testdata/plans/PROVENANCE.tsv          one line per SQL Server plan file: path, source, date (PostgreSQL files are listed in testdata/plans/postgres/PROVENANCE.tsv)
 testdata/expected/extract/             frozen extract.py values (layer 1)
 testdata/expected/hand/                hand-checked values (layer 3), with justification
 ```
@@ -83,6 +85,13 @@ Plan files are named below by their path relative to `testdata/plans/sqlserver/`
 
 At the end of phase A, `sql-plan-analyzer -format text plan.sqlplan` prints a correct analysis. Nothing in this phase uses the network or a browser.
 
+### Task 0: Lab plans no file has yet (controller, before Task 1)
+
+Spec: sections 9.6 (plan guide, Query Store hints, dispatcher, forced plan from a lab plan of each), 9.7 (`NOEXPAND`), 9.8 (Query Store text, batch with comments and separators), 10 (scalar UDF), 13 (lab plans to capture). No file of the corpus or the lab contains any of these (measured by the plan review panel).
+
+- [ ] Step 1: on `sql2022`, in a database named `spa_lab_capture`, with the skill `plans-d-execution`, capture actual plans (and, for the forced and hinted cases, the plan from `sys.dm_exec_query_plan_stats` too) into `/home/rudi/Sources/Repos/sql-plan-analyzer-labplans-2026-12-04/capture/`: `scalar_udf.sqlplan` (a non-inlined scalar UDF called per row, `UdfElapsedTime` above 0); `forced_qs.sqlplan` (a plan forced by Query Store); `use_plan.sqlplan` (`OPTION (USE PLAN ...)`); `plan_guide.sqlplan`; `qs_hint.sqlplan` (a Query Store hint); `psp_dispatcher.sqlplan` (parameter sensitive plan, compatibility level 160); `noexpand.sqlplan` (an indexed view read with `NOEXPAND`); `batch_comments.sqlplan` with `batch_comments.sql` (three statements with comments between them and an auto-parameterized one), and `batch_comments_qs.txt` holding the `query_sql_text` of each from Query Store.
+- [ ] Step 2: record in `capture/README.md`, per file, the element and attribute names found (plan guide, hints, dispatcher, `UsePlan`, `NoExpandHint`), which Tasks 3, 8, 9, 10 and 21 then use. Drop the database, stop nothing that was running before.
+
 ### Task 1: Module, corpus and provenance
 
 Files:
@@ -91,7 +100,7 @@ Files:
 Interfaces:
 - Produces: `testcorpus.Files(t testing.TB) []string` (absolute paths of every plan file under `testdata/plans/sqlserver`, sorted; fails the test when the set differs from `PROVENANCE.tsv`); `testcorpus.Path(t testing.TB, rel string) string` (one file, `rel` relative to `testdata/plans/sqlserver`; fails when missing); `testcorpus.Find(t testing.TB, base string) string` (the one file with that base name; fails when zero or several).
 
-- [ ] Step 1: copy `~/Sources/Repos/query-plan/test_plans` with its subfolders (56 files) into `testdata/plans/sqlserver/corpus/`; the `.sqlplan` files of `/home/rudi/Sources/Repos/sql-plan-analyzer-labplans-2026-12-04/panel1/fable` and `txt_est.xml` into `lab/panel1/`, and the `.sqlplan` files of `panel2/fable` into `lab/panel2/` (the other `.xml` files there hold several documents each and are not plans); the `.json` files of `panel1/fable` into `testdata/plans/postgres/lab/`. Before copying a lab plan, list the database names it contains (`Database=` attributes) and stop and report any name that does not start with `spa_` and is not `tempdb`.
+- [ ] Step 1: copy `~/Sources/Repos/query-plan/test_plans` with its subfolders (56 files) into `testdata/plans/sqlserver/corpus/`; the `.sqlplan` files of `/home/rudi/Sources/Repos/sql-plan-analyzer-labplans-2026-12-04/panel1/fable` and `txt_est.xml` into `lab/panel1/`, and the `.sqlplan` files of `panel2/fable` into `lab/panel2/`, and every file of `capture/` (Task 0) into `lab/capture/` (the other `.xml` files of `panel1/fable` hold several documents each and are not plans; `txt_cache_qs.txt` goes to `lab/panel1/` as a text fixture); the `.json` files of `panel1/fable` into `testdata/plans/postgres/lab/`. Before copying a lab plan, list the database names it contains (`Database=` attribute values, brackets removed: `[spa_review_fable]` becomes `spa_review_fable`) and stop and report any name that does not start with `spa_` and is not `tempdb`.
 - [ ] Step 2: write `PROVENANCE.tsv`, tab-separated columns path, source, date: corpus files "html-query-plan (Justin Pealing), public", except `compute_scalar_pass_through.sqlplan` "Rudi lab", 2026-10-24; lab files "review panel lab, sql2022 CU26 or pg18", 2026-12-04.
 - [ ] Step 3: write `TestCorpusMatchesProvenance` (the files on disk and the `.tsv` lines are the same set) and `TestCorpusHasExpectedShapes` (the corpus folder has 56 files, one named `index_delete.sqplan`).
 - [ ] Step 4: run `go test ./internal/testcorpus -run '^TestCorpus' -v`. Expected: exactly 2 tests, both PASS. Delete one line of `PROVENANCE.tsv`, rerun, see `TestCorpusMatchesProvenance` fail (that failure is the success of this step), restore.
@@ -105,20 +114,23 @@ Files:
 - Create: `plan/model.go`, `plan/model_test.go`
 
 Interfaces:
-- Produces, in package `plan` (JSON field names in lower camel case; they are the API and the `-format json` output):
+- Produces, in package `plan` (JSON field names in lower camel case, with an explicit `json` tag on every field and acronyms written as words: `selfCpuMs`, `unattributedCpuMs`, `cpuShare`, `ioShare`, `queryHash`, `dop`; they are the API and the `-format json` output):
   - `type Engine string` (`"sqlserver"`, `"postgres"`); `type PlanType string` (`"estimated"`, `"actual"` for actual with operator times, `"actualNoTimes"`).
   - `type Plan struct { Engine Engine; Source string; Statements []*Statement }`.
-  - `type Statement struct`: `Index int` (position in the file, from 0); `ID int` (`StatementId`); `ParentIndex int` (-1 at top level, the enclosing `StmtCond` otherwise); `Kind string`; `Text string`; `TextTruncated bool`; `TextSource string` (`"plan"` or `"companion"`); `Type PlanType`; `ElapsedMs, CPUMs, UdfElapsedMs, UdfCPUMs *float64` (nil means not available); `DOP int`; `Nodes []*Node` (pre-order, empty without an operator tree); `UnattributedCPUMs *float64`; `CountersInconsistent, ArithmeticWarning bool`; `ShareBasis string` (`"cpuTime"`, `"sumSelfCpu"` or empty); `Attributes []Attribute` (every statement-level value, grouped as the Overview of 9.6); `Waits []Wait`; `Memory *MemoryGrant`; `StatsUsage []StatsUsage`; `Parameters []Parameter`; `MissingIndexes []MissingIndex`; `Warnings []Warning`; `Findings []Finding`; `Tabs Tabs`. Methods `Root() *Node` (nil when no nodes) and `Node(id int) *Node`.
-  - `type Node struct`: `ID, ParentID int` (-1 for the root); `ChildIDs []int` (json `children`); `Children []*Node` and `Parent *Node` (json `-`); `PhysicalOp, LogicalOp, Object, Index, Alias string`; `EstimatedMode, ActualMode string`; `Parallel, Exchange bool`; `EstRows, EstExecutions, EstTotalRows float64`; `ActualTotalRows, Executions, ActualRowsPerExecution *float64`; `NotExecuted bool`; `ErrorFactor *float64` (actual over estimated); `SelfElapsedMs, SelfCPUMs, ExchangeRawElapsedMs, UnexplainedExchangeWaitMs *float64`; `SubtreeCost float64`; `OwnCost *float64` (nil means unknown); `CPUShare, IOShare, CombinedShare *float64`; `SegmentCPUMs, SegmentElapsedMs, SegmentRows, SegmentDataBytes, DataBytes *float64`; `LogicalReads, PhysicalReads, ReadAheadReads, LobLogicalReads, RowsRead, SegmentReads, SegmentSkips *float64`; `Threads []ThreadCounters`; `Warnings []Warning`; `Attributes []Attribute`.
+  - `type Statement struct`: `Index int` (position in the file, from 0); `ID int` (`StatementId`); `ParentIndex int` (-1 at top level, the enclosing `StmtCond` otherwise); `Kind string` (`StmtSimple`, `StmtCond`, `StmtCursor`, or `CursorOperation` for each `Operation` of a cursor plan, which becomes its own statement whose `ParentIndex` is the cursor statement); `Text string`; `TextTruncated bool`; `TextSource string` (`"plan"` or `"companion"`); `Type PlanType`; `ElapsedMs, CPUMs, UdfElapsedMs, UdfCPUMs *float64` (nil means not available); `DOP int`; `EstimatedCost float64` (`StatementSubTreeCost`); `QueryHash, QueryPlanHash, StatementSqlHandle, ParentObjectID, DatabaseContextSettingsID string` (empty when absent); `ParameterizationType string` (`StatementParameterizationType` verbatim; `"2"` means auto-parameterized, measured on the lab plans); `Nodes []*Node` (pre-order, empty without an operator tree); `UnattributedCPUMs *float64`; `CountersInconsistent, ArithmeticWarning bool`; `ShareBasis string` (`"cpuTime"`, `"sumSelfCpu"` or empty); `Attributes []Attribute` (every statement-level value, grouped as the Overview of 9.6); `Waits []Wait`; `Memory *MemoryGrant`; `StatsUsage []StatsUsage`; `Parameters []Parameter`; `MissingIndexes []MissingIndex`; `Warnings []Warning`; `Findings []Finding`; `Tabs Tabs`. Methods `Root() *Node` (nil when no nodes) and `Node(id int) *Node`.
+  - `type Node struct`: `ID, ParentID int` (-1 for the root); `ChildIDs []int` (json `children`); `Children []*Node` and `Parent *Node` (json `-`); `PhysicalOp, LogicalOp, Object, Index, Alias string`; `EstimatedMode, ActualMode string`; `Parallel, Exchange bool`; `EstRows, EstExecutions, EstTotalRows float64`; `ActualTotalRows, Executions, ActualRowsPerExecution *float64`; `NotExecuted bool`; `ErrorFactor *float64` (actual over estimated); `SelfElapsedMs, SelfCPUMs, ExchangeRawElapsedMs, UnexplainedExchangeWaitMs *float64`; `EstRebinds, EstRewinds, AvgRowSize, TableCardinality float64`; `EstRowsWithoutRowGoal *float64`; `Lookup bool`; `Predicates []Predicate`; `SubtreeCost float64`; `OwnCost *float64` (nil means unknown); `CPUShare, IOShare, CombinedShare *float64`; `SegmentCPUMs, SegmentElapsedMs, SegmentRows, SegmentDataBytes, DataBytes *float64`; `LogicalReads, PhysicalReads, ReadAheadReads, LobLogicalReads, RowsRead, SegmentReads, SegmentSkips *float64`; `Threads []ThreadCounters`; `Warnings []Warning`; `Attributes []Attribute`.
   - `type ThreadCounters struct { Thread int; Rows, Executions float64; ElapsedMs, CPUMs, LogicalReads, PhysicalReads, ReadAheadReads, LobLogicalReads, RowsRead, SegmentReads, SegmentSkips *float64; Mode string }`.
-  - `Attribute{Name, Value, Unit, Group string}`; `Warning{Kind, Message string; NodeID int}`; `type Severity string` (`info`, `warning`, `critical`); `Finding{RuleID string; Severity Severity; NodeID int; Message, Explanation string}` (NodeID -1 for the statement).
+  - `Predicate{Kind, Raw, Formatted string}` (`Kind`: `seek`, `residual`, `probeResidual`, `hashKeysBuild`, `hashKeysProbe`, `outerReferences`; `Formatted` filled by Task 8).
+  - `Attribute{Name, Value, Unit, Group string}`: `Name` is the showplan attribute name verbatim, or `Element.Attribute` for a nested element (`MemoryFractions.Input`); `Group` is one of the groups of 9.5 (`Predicates`, `Rows and executions`, `Time and CPU`, `I/O`, `Memory`, `Output list and defined values`, `Parallelism`, `Estimated costs`, `Other`) for a node, and of 9.6 (`Execution`, `Memory`, `Compilation`, `Statistics`, `Parameters`) for a statement; `Warning{Kind, Message string; NodeID int}`; `type Severity string` (`info`, `warning`, `critical`); `Finding{RuleID string; Severity Severity; NodeID int; Message, Explanation string}` (NodeID -1 for the statement).
   - `Wait{Type string; TimeMs, Count float64}`; `MemoryGrant` with one `*float64` field per `MemoryGrantInfo` attribute listed in 9.6 (KB); `StatsUsage{Table, Name, LastUpdate string; ModificationCount, SamplingPercent *float64}`; `Parameter{Name, Type, Compiled, Runtime string}`; `MissingIndex{Impact float64; Table string; Equality, Inequality, Include []string}`.
-  - `Tabs{QueryColumns []QueryColumn; Joins []JoinEdge; Expressions []Expression; TableIO []TableIO}`, the four types as defined in Task 8's Interfaces block (declare them now).
+  - `Tabs{QueryColumns []QueryColumn; Joins []JoinEdge; Expressions []Expression; TableIO []TableIO}` with `QueryColumn{Column, Table, Alias string; NodeID int; Index string; FromLookup bool; EstRows float64}`; `JoinEdge{LeftInstance, RightInstance, LeftColumn, RightColumn, JoinKind string; NodeID int}` (an instance is the alias, or `table#nodeId` without alias); `Expression{Name string; NodeID int; Text string; References, ReferencedBy []string}`; `TableIO{Object string; LogicalReads, PhysicalReads, ReadAheadReads, LobLogicalReads, SegmentReads, SegmentSkips float64}`. Task 8 fills them.
+  - `Plan` also has `CompanionText string` (the whole companion file when one was applied, else empty).
+  - Slices marshal as `[]`, never `null` (initialize them).
 
-- [ ] Step 1: write `TestNodeJSONHasNoCycle` (a three-node statement with `Parent` and `Children` set marshals without error; the output has `"children":[1,2]` and no `"Parent"`) and `TestNilMeansNotAvailable` (a nil `SelfElapsedMs` marshals to `"selfElapsedMs":null`, never `0`).
-- [ ] Step 2: run `go test ./plan -run '^Test(NodeJSON|NilMeans)' -v`; expected FAIL (undefined).
+- [ ] Step 1: write `TestEmptySlicesAreArrays` (a statement with no findings marshals `"findings":[]`, and a node with `SelfCPUMs` set marshals the key `"selfCpuMs"`, a statement the key `"unattributedCpuMs"`), `TestNodeJSONHasNoCycle` (a three-node statement with `Parent` and `Children` set marshals without error; the output has `"children":[1,2]` and no `"Parent"`) and `TestNilMeansNotAvailable` (a nil `SelfElapsedMs` marshals to `"selfElapsedMs":null`, never `0`).
+- [ ] Step 2: run `go test ./plan -run '^Test(EmptySlices|NodeJSON|NilMeans)' -v`; expected FAIL (undefined).
 - [ ] Step 3: write the types. No behavior beyond `Root` and `Node`.
-- [ ] Step 4: rerun; expected exactly 2 tests PASS.
+- [ ] Step 4: rerun; expected exactly 3 tests PASS.
 - [ ] Step 5: commit.
 
 ### Task 3: Reading showplan XML
@@ -137,10 +149,12 @@ Decisions:
 - `encoding/xml` with structs for the elements read. Every attribute of a `RelOp`, of its operator element and of `RunTimeCountersPerThread` that no struct field maps is kept as an `Attribute` in group `Other`, so nothing is lost (9.5).
 - Plan type per statement: `estimated` without any `RunTimeInformation`; `actual` when some `RunTimeCountersPerThread` has `ActualElapsedms`; `actualNoTimes` otherwise.
 - `TextTruncated` when the `StatementText` has 3,999 runes or more. Execution mode: `ActualExecutionMode`, else `EstimatedExecutionMode`. `Exchange` is `PhysicalOp == "Parallelism"`.
+- A `StmtCursor` becomes a statement with no nodes, and each `CursorPlan/Operation` a `CursorOperation` statement under it with its own nodes (node ids repeat between operations).
+- The identifiers of 9.8 and `EstimatedCost` are read into their `Statement` fields; the typed `Node` fields of Task 2 (`EstRebinds`, `AvgRowSize`, `TableCardinality`, `EstRowsWithoutRowGoal`, `Lookup`, `Predicates` with `Raw` only) are filled here.
 - Later tasks' computations are wired in by those tasks, not here.
 
 - [ ] Step 1: write the tests.
-  - `TestDecodeEncodings`: the bytes of `batch mode.sqlplan` re-encoded in the test as UTF-16 LE with mark, UTF-16 LE without mark, UTF-16 BE with mark, UTF-8 with mark, and UTF-8 with the prolog changed to `encoding="utf-16"` all `Decode` to the same bytes as the original.
+  - `TestDecodeEncodings`: the bytes of `batch mode.sqlplan` re-encoded in the test as UTF-16 LE with mark, UTF-16 LE without mark, UTF-16 BE with mark, UTF-8 with mark, and UTF-8 with the prolog changed to `encoding="utf-16"` all `Decode` to the same bytes as `Decode` of the original file.
   - `TestDecodeNonASCII`: a minimal showplan built in the test, object `[dbo].[Заказы_订单_été]`, encoded UTF-16 LE and UTF-8, reads to the same `Object`.
   - `TestReadRejectsNonPlans`: empty input, the first 1,000 bytes of a corpus plan, `<html/>` and `[{"Plan":{}}]` each return an error; the last two wrap `ErrNotShowplan`; no panic.
   - `TestReadRefusesHugeFile`: a reader of `MaxPlanBytes+1` bytes gives an error containing "64 MiB".
@@ -148,11 +162,13 @@ Decisions:
   - `TestPlanTypes`: 21 of the 56 corpus files have at least one `actual` statement.
   - `TestStatementsWithoutRelOp`: a corpus or lab plan with a statement that has no operator tree (find one; if none exists, build the minimal showplan in the test) reads with `len(Nodes) == 0` and `Root() == nil` for it.
   - `TestQueryTimeStatsAbsent`: over the corpus, actual statements (`actual` or `actualNoTimes`) with nil `ElapsedMs` number 26.
+  - `TestCursorOperations`: corpus `Keyset Cursor.sqlplan` gives a `StmtCursor` statement with two `CursorOperation` children (`PopulateQuery`, `FetchQuery`), each with nodes, and `TestReadWholeCorpus` still holds.
+  - `TestIdentifiers`: a statement of `lab/panel1/row_par16.sqlplan` has non-empty `QueryHash` and `StatementSqlHandle`; `lab/panel2/match_2.sqlplan` has `ParameterizationType == "2"`.
   - `TestTruncationFlag`: `lab/panel1/long_statement.sqlplan` (a 3,999-character `StatementText`, captured on CU26) is truncated; every statement of `lab/panel1/txt_est.xml` is not.
   - `TestThreadCounters`: `lab/panel1/row_par16.sqlplan` node 11 has 17 thread entries, thread 14 with `Rows == 1440000`.
-- [ ] Step 2: run `go test ./plan/sqlserver -run '^Test(Decode|Read|PlanTypes|StatementsWithout|QueryTimeStats|Truncation|ThreadCounters)' -v`; expected FAIL (undefined).
+- [ ] Step 2: run `go test ./plan/sqlserver -run '^Test(Decode|Read|PlanTypes|StatementsWithout|QueryTimeStats|Cursor|Identifiers|Truncation|ThreadCounters)' -v`; expected FAIL (undefined).
 - [ ] Step 3: implement `Decode` and `Read`.
-- [ ] Step 4: rerun; expected exactly 10 tests PASS.
+- [ ] Step 4: rerun; expected exactly 12 tests PASS.
 - [ ] Step 5: commit.
 
 ### Task 4: Executions and estimates
@@ -166,7 +182,7 @@ Files:
 Interfaces:
 - Produces: `func computeRows(st *plan.Statement)` (fills `EstExecutions`, `EstTotalRows`, `Executions`, `ActualTotalRows`, `ActualRowsPerExecution`, `NotExecuted`, `ErrorFactor`); `func threadLocal(n *plan.Node) bool` (true when `n` is on the inner side of a Nested Loops, or the third input of an Adaptive Join, with no exchange between `n` and that join, and `n` is not itself an exchange).
 
-Decisions: read `extract.py` `rebinds_child`, `Node.__init__` (`thread_local`) and `logical_executions` first, and cite them in the Go comments. Serial plan: `ActualExecutions` of thread 0. Parallel branch: sum over threads when `threadLocal`, maximum otherwise. `ErrorFactor` is nil when either total is zero or unknown.
+Decisions: read `extract.py` `rebinds_child`, `Node.__init__` (`thread_local`) and `logical_executions` first, and cite them in the Go comments. Serial plan: `ActualExecutions` of thread 0. Parallel branch: sum over threads when `threadLocal`, maximum otherwise. `ErrorFactor` compares rows per execution: actual total rows / logical executions against `EstRows` (8.1.3 as corrected after the plan review: per-execution, with logical executions decided by position; comparing totals reports 16x on `nl_spool_dop16` node 5, whose one estimated execution is replicated per thread by the lazy spool). Nil when either value is zero or unknown. The execution count error (logical executions against `EstExecutions`) is kept apart and shown next to it, not folded into the factor.
 
 - [ ] Step 1: write the tests.
   - `TestEstimatedExecutions`: `lab/panel2/nl_one_per_thread.sqlplan` node 6 (`EstimateRebinds=7`) has `EstExecutions == 8`.
@@ -191,7 +207,7 @@ Interfaces:
 - Produces: `func computeSelfTimes(st *plan.Statement)`, filling per node `SelfElapsedMs`, `SelfCPUMs`, `ExchangeRawElapsedMs`, `UnexplainedExchangeWaitMs`, and per statement `UnattributedCPUMs`, `CountersInconsistent`, `ArithmeticWarning`; on `actual` statements only (all nil elsewhere). `func contribution(child *plan.Node, parentOwn map[int]float64, key counterKey) map[int]float64`, `counterKey` being `elapsed` or `cpu`.
 
 Decisions (8.1.2, in this order):
-- Per-thread values. A child's contribution on thread t: row mode child, its own value; batch child, the sum of its contiguous batch zone (stopping at exchanges and row mode operators, whose contribution is added); pass-through child (no counters), the merged contributions of its children; exchange child, its own consumer value on t, capped at the parent's own value on t.
+- Per-thread values. A child without counters (a pass-through Compute Scalar) is looked through: its nearest descendants with counters contribute in its place, each capped at the value of the operator doing the subtraction, not at the empty values of the pass-through node (on `serial_above_overshoot2`, node 8 under node 7 contributes 1,256 to node 6; capping at node 7 gives a wait of 10,086, which `TestExchangeWait` rejects). A child's contribution on thread t: row mode child, its own value; batch child, the sum of its contiguous batch zone (stopping at exchanges and row mode operators, whose contribution is added); pass-through child (no counters), the merged contributions of its children; exchange child, its own consumer value on t, capped at the parent's own value on t.
 - Row mode self = own minus children's contributions, floored at 0. Batch self = own. Exchange: nil self elapsed, `ExchangeRawElapsedMs` = maximum over threads, self CPU = sum over threads.
 - Aggregation: self elapsed = maximum over threads other than 0, or thread 0 when it is the only thread with counters; self CPU = sum over all threads.
 - Exchange wait, pinned in 8.1.2: maximum over threads of the exchange's consumer elapsed minus the maximum over threads of its child's contribution; stored when positive.
@@ -206,9 +222,10 @@ Decisions (8.1.2, in this order):
   - `TestUnattributedCPU`, table: corpus `inequality_index.sqlplan` 20 ± 2; `lab/panel1/batch_over_row_par.sqlplan` 7 ± 2; `lab/panel1/mixed_cpu2.sqlplan` 1 ± 1; `lab/panel1/row_par16.sqlplan` 667 ± 2.
   - `TestCPUInvariant`: on every corpus and lab statement with `ElapsedMs` set and consistent counters, `ArithmeticWarning` is false, and in serial plans the sum of self elapsed is at most `ElapsedMs` plus 1 ms per operator. Failures name plan and statement.
   - `TestNotActualHasNoSelfTime`: on `estimated` and `actualNoTimes` statements every self value is nil.
-- [ ] Step 3: run `go test ./plan/sqlserver -run '^Test(HandChecked|ExchangeWait|GatherCapped|InconsistentCounters|UnattributedCPU|CPUInvariant|NotActualHasNoSelfTime)' -v`; expected FAIL.
+  - `TestRuleIsolation`, three minimal showplans built in the test, because no plan file distinguishes these rules (measured by the plan review: removing each changes no value on any file): (a) a row mode Hash Match on threads 1 and 2 with two children, an exchange whose consumer elapsed on thread 1 exceeds the Hash Match's, and a scan; the cap gives the Hash Match the self value written by hand in the test; (b) a parallel-zone leaf whose thread 0 has elapsed 500 and threads 1 and 2 have 100 and 120: self elapsed 120; (c) a batch Hash Match above a Repartition Streams above a batch scan: the exchange's consumer value is added to the zone sum on each thread, the scan's is not. Each expected value is written by hand with the counters it comes from.
+- [ ] Step 3: run `go test ./plan/sqlserver -run '^Test(HandChecked|ExchangeWait|GatherCapped|InconsistentCounters|UnattributedCPU|CPUInvariant|NotActualHasNoSelfTime|RuleIsolation)' -v`; expected FAIL.
 - [ ] Step 4: implement.
-- [ ] Step 5: rerun; expected exactly 7 tests PASS. Then make an exchange child contribute the branch below it (the `extract.py` 1.6.1 behavior of issue #89), rerun, see `TestHandCheckedValues` fail on `row_par16` node 10 with 549 (the success of this step), restore.
+- [ ] Step 5: rerun; expected exactly 8 tests PASS. Remove the cap, rerun, see `TestRuleIsolation` fail on (a); restore. Then make an exchange child contribute the branch below it (the `extract.py` 1.6.1 behavior of issue #89), rerun, see `TestHandCheckedValues` fail on `row_par16` node 10 with 549 (the success of this step), restore.
 - [ ] Step 6: commit.
 
 ### Task 6: Reference layer 1 against extract.py
@@ -224,7 +241,7 @@ Interfaces:
 Decisions:
 - The script loads `extract.py` by path (`importlib.util.spec_from_file_location`), parses with `load_plan`, builds `Node` from each `StmtSimple`'s `QueryPlan/RelOp`, and calls `own_elapsed_ms` and `own_cpu_ms` on every node. Run with `python3 -I`.
 - Eligible statement: actual, and no exchange has an ancestor with runtime counters. The script writes only eligible statements and prints how many plans and statements it wrote.
-- The Go test skips exchange nodes and statements with `CountersInconsistent` (8.1.2 differs from `extract.py` there by design) and logs how many nodes it compared.
+- The Go test skips nodes without runtime counters (`extract.py` writes 0 for them, the model nil), exchange nodes, and statements with `CountersInconsistent` (8.1.2 differs from `extract.py` there by design) and logs how many nodes it compared.
 
 - [ ] Step 1: write and run the script over `testdata/plans/sqlserver`; commit its output.
 - [ ] Step 2: write `TestExtractReference`: every compared node matches within 0.5 ms; the test fails if it compared fewer than 100 nodes.
@@ -269,18 +286,19 @@ Files:
 
 Interfaces:
 - Produces in `plan`: `QueryColumn{Column, Table, Alias string; NodeID int; Index string; FromLookup bool; EstRows float64}`; `JoinEdge{LeftInstance, RightInstance, LeftColumn, RightColumn, JoinKind string; NodeID int}` (an instance is the alias, or `table#nodeId` without alias); `Expression{Name string; NodeID int; Text string; References, ReferencedBy []string}`; `TableIO{Object string; LogicalReads, PhysicalReads, ReadAheadReads, LobLogicalReads, SegmentReads, SegmentSkips float64}`.
-- Produces in `sqlserver`: `func FormatPredicate(raw string, aliases map[string]string) string`.
+- Produces in `sqlserver`: `func FormatPredicate(raw string, aliases map[string]string) string`, called by `Read` on every `Node.Predicates` entry to fill `Formatted` (`Raw` stays for the "raw text one click away" of 9.5).
 
 - [ ] Step 1: write the tests.
   - `TestFormatPredicate`: `[db].[dbo].[Orders].[CustomerID] as [o].[CustomerID]=[@p1] AND [o].[Status]=(1)` with alias `o` gives two lines, `o.CustomerID=@p1` and `  AND o.Status=(1)`; `CONVERT_IMPLICIT(int,[x],0)` keeps `CONVERT_IMPLICIT` as is.
   - `TestJoinDiagramSelfJoin`: a plan joining a table to itself (find one; else build it) gives two distinct instances.
-  - `TestJoinDiagramExpressionKey`: a key `ExprNNNN` that a defined value maps to a column shows the column.
+  - `TestJoinDiagramExpressionKey`: a key `ExprNNNN` that a defined value maps to a column shows the column (find one; else build it).
+  - `TestJoinDiagramNoExpand`: `lab/capture/noexpand.sqlplan` shows the indexed view as one instance, not its base tables.
   - `TestParametersCompiledRuntime`: a corpus plan with a `ParameterList` gives both values; an estimated plan has empty `Runtime`.
   - `TestTableIOAggregates`: on an actual plan with operator times, per-object logical reads equal the sum of the nodes' logical reads on that object.
   - `TestMissingIndexNoDDL`: a corpus plan with `MissingIndexes` gives columns by usage, and no string contains `CREATE`.
 - [ ] Step 2: run `go test ./plan/sqlserver -run '^Test(FormatPredicate|JoinDiagram|Parameters|TableIO|MissingIndex)' -v`; expected FAIL.
 - [ ] Step 3: implement.
-- [ ] Step 4: rerun; expected exactly 6 tests PASS.
+- [ ] Step 4: rerun; expected exactly 7 tests PASS.
 - [ ] Step 5: commit.
 
 ### Task 9: Companion .sql matching
@@ -291,7 +309,7 @@ Files:
 - Create: `plan/sqlserver/companion.go`, `plan/sqlserver/companion_test.go`
 
 Interfaces:
-- Produces: `func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult`; `type CompanionResult struct { StatementIndex int; Status string }` (`"matched"`, `"not found"`, `"auto-parameterized"`); a matched statement gets `Text` replaced by the companion's statement and `TextSource = "companion"`. `func normalizeSQL(s string) string`.
+- Produces: `func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult`; `type CompanionResult struct { StatementIndex int; Status string }` (`"matched"`, `"not found"`, `"auto-parameterized"`); a matched statement gets `Text` replaced by the companion's statement and `TextSource = "companion"`, and `p.CompanionText` is set to the whole file. A statement is auto-parameterized when `ParameterizationType == "2"`. `func normalizeSQL(s string) string`.
 
 Decisions: the normalization of 9.8, applied outside string literals (`'...'` with `''` escapes, `N'...'`) and quoted identifiers only; a comment left open by truncation is removed to the end. A match ends at the end of the statement in the companion: the next `;`, a `GO` line, or the start of the next matched statement.
 
@@ -301,10 +319,11 @@ Decisions: the normalization of 9.8, applied outside string literals (`'...'` wi
   - `TestCompanionTruncated`: `lab/panel1/long_statement.sqlplan` with a companion built in the test (its `StatementText` followed by `, 99999)` and a newline) gets `TextSource == "companion"` and the companion's length.
   - `TestCompanionRepeatedInOrder`: five identical statements match five occurrences in order.
   - `TestCompanionSkipsAutoParameterized`: a statement `SELECT [x] FROM [dbo].[t] WHERE [x]=@1` with `StatementParameterizationType` set is `"auto-parameterized"` and keeps its text.
+  - `TestCompanionQueryStoreForm`: a companion made of the `batch_comments_qs.txt` texts of Task 0 (leading parameter list included) matches the non-parameterized statements of `lab/capture/batch_comments.sqlplan`.
   - `TestCompanionNotFoundContinues`: statement 2 absent from the companion is `"not found"` and statement 3 still matches.
 - [ ] Step 2: run `go test ./plan/sqlserver -run '^Test(Normalize|Companion)' -v`; expected FAIL.
 - [ ] Step 3: implement.
-- [ ] Step 4: rerun; expected exactly 6 tests PASS.
+- [ ] Step 4: rerun; expected exactly 7 tests PASS.
 - [ ] Step 5: commit.
 
 ### Task 10: Analysis rules
@@ -320,8 +339,8 @@ Interfaces:
 
 Decisions: every threshold is a named constant in `thresholds.go` with a comment giving its reason; estimate error is 10 (spec); `CEGuessBands` copies `extract.py` `CE_GUESS_BANDS` (0.29 to 0.31, 0.155 to 0.175, 0.098 to 0.102, 0.088 to 0.092, 0.009 to 0.011) and cites it. Rules needing time or reads fall back on rows for `actualNoTimes` (8.1.6). Messages are hints, never DDL.
 
-- [ ] Step 1: for each rule, find a corpus or lab plan where it fires and one where it does not; write `TestRule` with one subtest per rule id asserting the node of the finding on the first and no finding on the second. A rule no plan fires: stop and report; do not build a fixture without saying so.
-- [ ] Step 2: write `TestNoFindingOnExactEstimate` (`nl_spool_dop16` node 5 has no `estimate-error`) and `TestFindingsNoDDL` (no finding text in the whole corpus contains `CREATE INDEX`).
+- [ ] Step 1: for each rule, find a corpus or lab plan where it fires (`scalar-udf`: `lab/capture/scalar_udf.sqlplan` from Task 0; the review panel found candidates for the 13 others, among them `index_spool.sqlplan` for the eager spool, `batch_over_row.sqlplan` node 6 for a fixed guess, `row_par16` node 11 for skew) and one where it does not; write `TestRule` with one subtest per rule id asserting the node of the finding on the first and no finding on the second. A rule no plan fires: stop and report; do not build a fixture without saying so.
+- [ ] Step 2: write `TestNoFindingOnExactEstimate` (`nl_spool_dop16` node 5 has no `estimate-error`, per-execution factor 1) and `TestFindingsNoDDL` (no finding text in the whole corpus contains `CREATE INDEX`).
 - [ ] Step 3: run `go test ./plan/analysis -run '^Test(Rule|NoFinding|FindingsNoDDL)' -v`; expected FAIL.
 - [ ] Step 4: implement.
 - [ ] Step 5: rerun; expected exactly 3 top-level tests PASS, `TestRule` with 14 subtests.
@@ -336,20 +355,22 @@ Files:
 
 Interfaces:
 - Consumes: `sqlserver.Read`, `sqlserver.ApplyCompanion`, `analysis.Run`.
-- Produces: `func LoadBytes(name string, data, companion []byte) (*plan.Plan, error)` (reads, applies the companion when non-nil, runs the rules on every statement); `func Load(path string) (*plan.Plan, error)` (reads the file and `<same base name>.sql` when present, then `LoadBytes`); `func Text(w io.Writer, p *plan.Plan, top int) error`; `func JSON(w io.Writer, p *plan.Plan) error` (indented `plan.Plan`). The command `sql-plan-analyzer -format text|json [-top N] file ...`.
+- Produces: `func DetectEngine(name string, data []byte) plan.Engine` (`.sqlplan`, `.sqplan` and `.xml` SQL Server, `.json` PostgreSQL; any other extension by content: showplan namespace, or a JSON array whose first object has a `Plan` key; empty when neither); `func LoadBytes(name string, data, companion []byte, engine plan.Engine) (*plan.Plan, error)` (`engine` empty means detect) (reads, applies the companion when non-nil, runs the rules on every statement); `func Load(path string) (*plan.Plan, error)` (reads the file and `<same base name>.sql` when present, then `LoadBytes`); `func Text(w io.Writer, p *plan.Plan, top int) error`; `func JSON(w io.Writer, p *plan.Plan) error`: `{"engine", "source", "statements": [...]}` where each element is exactly the `statement` member of the API's statement response (Task 14), so the CLI gives the API content minus layout (section 12). The command `sql-plan-analyzer -format text|json [-top N] file ...`.
 
-Decisions: sections in the order of section 12 exactly; every plan-derived string goes through `clean` (drops C0 and C1 control characters except tab and newline, as `extract.py` `clean`); on an estimated plan the top operators section title contains "estimated". A PostgreSQL file or `-engine postgres` prints "PostgreSQL plans are supported from version 1.1" and exits with status 2.
+Decisions: sections in the order of section 12 exactly. Every plan-derived string goes through `clean`, which, like `extract.py` `clean`, flattens it to one line (all C0 and C1 control characters removed, newline and tab included), so an attribute holding `&#xA;` cannot forge a section header. The one exception is the statement text block, printed line by line with every line prefixed by `| `, so no line of it can start like a header. A truncated statement shows "probably truncated by SQL Server" in the text output (9.8); on an estimated plan the top operators section title contains "estimated". A PostgreSQL file or `-engine postgres` prints "PostgreSQL plans are supported from version 1.1" and exits with status 2.
 
 - [ ] Step 1: write the tests.
   - `TestTextSectionOrder`: on `row_par16` the section titles appear in the order of section 12.
   - `TestTextEstimatedSaysEstimated`: on an estimated corpus plan the top operators title contains "estimated".
-  - `TestTextStripsControls`: a statement text containing the ESC character (0x1B) followed by `[2J`, and the NEL character (U+0085), prints without either control character.
+  - `TestTextStripsControls`: an object name containing the ESC character (0x1B) followed by `[2J`, the NEL character (U+0085), and a newline followed by `## Timing` prints on one line without any control character; a statement text containing a newline followed by `## Timing` prints that line as `| ## Timing`.
+  - `TestTextTruncationMark`: `long_statement.sqlplan` prints "probably truncated by SQL Server".
   - `TestTextOutputAllCorpus`: `Text` succeeds on every corpus and lab plan.
   - `TestJSONRoundTrip`: the JSON of `row_par16` unmarshals into `plan.Plan` with the same node count and node 10's `selfElapsedMs`.
+  - `TestDetectEngine`: `index_delete.sqplan` is SQL Server; a `.txt` copy of a corpus plan is SQL Server; `testdata/plans/postgres/lab/pg_loops.json` is PostgreSQL; a `.sql` file is neither.
   - `TestCompanionLoaded`: `Load` on a temp copy of `long_statement.sqlplan` with a `long_statement.sql` beside it (built as in `TestCompanionTruncated`) gives `TextSource == "companion"`.
-- [ ] Step 2: run `go test ./internal/textout -run '^Test(Text|JSON|Companion)' -v`; expected FAIL.
+- [ ] Step 2: run `go test ./internal/textout -run '^Test(Text|JSON|Companion|DetectEngine)' -v`; expected FAIL.
 - [ ] Step 3: implement `textout` and the `-format` path of `main.go` with the flags of 11.2 (serve mode prints "server not built yet" until Task 14).
-- [ ] Step 4: rerun; expected exactly 6 tests PASS. Then `go run ./cmd/sql-plan-analyzer -format text testdata/plans/sqlserver/lab/panel1/row_par16.sqlplan` shows node 10 first with 199 ms.
+- [ ] Step 4: rerun; expected exactly 8 tests PASS. Then `go run ./cmd/sql-plan-analyzer -format text testdata/plans/sqlserver/lab/panel1/row_par16.sqlplan` shows node 10 first with 199 ms.
 - [ ] Step 5: commit.
 
 ## Phase B: the server
@@ -362,11 +383,11 @@ Files:
 - Create: `internal/layout/layout.go`, `internal/layout/layout_test.go`
 
 Interfaces:
-- Produces: `type Orientation string` (`"rtl"`: root on the left, data flowing right to left; `"ttb"`: top-down); `Box{ID int; X, Y, W, H float64}`; `Edge{From, To int; Points [][2]float64}`; `Result{Boxes []Box; Edges []Edge; Width, Height float64}`; `func Compute(st *plan.Statement, o Orientation) Result`; constants `NodeW = 140`, `NodeH = 92`.
+- Produces (JSON names in lower camel case, as in `plan`): `type Orientation string` (`"rtl"`: root on the left, data flowing right to left; `"ttb"`: top-down); `Box{ID int; X, Y, W, H float64}`; `Edge{From, To int; Points [][2]float64}`; `Result{Boxes []Box; Edges []Edge; Width, Height float64}`; `func Compute(st *plan.Statement, o Orientation) Result`; constants `NodeW = 140`, `NodeH = 92`.
 
 - [ ] Step 1: write the tests.
   - `TestNoOverlapCorpus`: every statement of every corpus and lab plan, in both orientations, has no two intersecting boxes.
-  - `TestMoreCompactThanGrid`: over the corpus, the summed `Width x Height` is below that of an SSMS-like grid layout computed in the test (column = depth, row = rank of the node's first leaf in pre-order).
+  - `TestMoreCompactThanGrid`: over the corpus, the summed `Width x Height` is below that of an SSMS-like grid layout computed in the test with the same `NodeW`, `NodeH` and gaps (column = depth, row = rank of the node's first leaf in pre-order).
   - `TestLayoutLargeSynthetic`: a random tree of 5,000 nodes (fixed seed) lays out in under one second, without overlap.
   - `TestEmptyStatement`: no nodes gives an empty `Result`.
 - [ ] Step 2: run `go test ./internal/layout -run '^Test(NoOverlap|MoreCompact|LayoutLarge|EmptyStatement)' -v`; expected FAIL.
@@ -382,17 +403,17 @@ Files:
 - Create: `internal/server/registry.go`, `internal/server/registry_test.go`
 
 Interfaces:
-- Consumes: `textout.LoadBytes`.
-- Produces: `var MaxHeldBytes int64 = 128 << 20` (a variable so tests can lower it); `type Entry struct { ID, Path, Folder, Name string; Size int64; Engine plan.Engine; Plan *plan.Plan; Err string; Changed, Missing, NotLoaded bool }`; `func NewRegistry() *Registry` and methods `AddFile(path string) (*Entry, error)`, `AddFolder(dir string) ([]*Entry, error)` (one level, name order, entries beyond the cap marked `NotLoaded`), `AddUpload(name string, data, companion []byte) (*Entry, error)`, `Remove(id string) bool`, `List() []*Entry`, `Get(id string) (*Entry, bool)`, `MarkChanged(path string)`, `MarkMissing(path string)`, `Reload(id string) error`, `Subscribe() (<-chan struct{}, func())` (a signal after every change). `func detectEngine(name string, data []byte) plan.Engine`: `.sqlplan` and `.xml` are SQL Server, `.json` PostgreSQL; any other extension by content (showplan namespace; a JSON array whose first object has a `Plan` key).
+- Consumes: `textout.LoadBytes`, `textout.DetectEngine`.
+- Produces: `var MaxHeldBytes int64 = 128 << 20` (a variable so tests can lower it); `type Entry struct { ID, Path, Folder, Name string; Size int64; Engine plan.Engine; Plan *plan.Plan; Raw, Companion []byte; Err string; Changed, Missing, NotLoaded bool }` (`Raw` is what `/raw` and the XML tab serve, and counts toward the cap with `Companion`; JSON omits `Raw` and `Companion`); `func NewRegistry() *Registry` and methods `AddFile(path string) (*Entry, error)` (reads `<base>.sql` beside it as the companion when present), `AddFolder(dir string) ([]*Entry, error)` (one level, name order, entries beyond the cap marked `NotLoaded`; files with a plan extension are always listed, a broken one with its error; files with another extension only when `DetectEngine` recognizes them; `.sql` files are never listed, they are companions), `AddUpload(name string, data, companion []byte) (*Entry, error)`, `Remove(id string) bool`, `List() []*Entry`, `Get(id string) (*Entry, bool)`, `MarkChanged(path string)`, `MarkMissing(path string)`, `Reload(id string) error`, `Subscribe() (<-chan struct{}, func())` (a signal after every change). The registry takes an engine override (`-engine`) at construction: `NewRegistry(engine plan.Engine)`.
 
 - [ ] Step 1: write the tests.
-  - `TestDetectEngine`: `index_delete.sqplan` is SQL Server; a `.txt` copy of a corpus plan is SQL Server; `testdata/plans/postgres/lab/pg_loops.json` is PostgreSQL.
+  - `TestRegistryCompanion`: a folder holding `long_statement.sqlplan` and a `long_statement.sql` lists one entry, whose statement has `TextSource == "companion"`.
   - `TestRegistryKeepsBrokenEntry`: a folder with a good plan and a truncated one gives two entries, the broken one with `Err`, the good one with a `Plan`.
   - `TestRegistrySamePathOnce`: `AddFile` twice on one path returns the same ID; `List` has one entry.
   - `TestRegistryCap`: with `MaxHeldBytes` lowered, a folder exceeding it loads in name order and marks the rest `NotLoaded`; `AddUpload` beyond the cap returns an error naming plans to close.
   - `TestRegistryPostgresBefore11`: a PostgreSQL file gives an entry whose `Err` mentions version 1.1.
   - `TestSubscribeSignals`: `Remove` signals a subscriber.
-- [ ] Step 2: run `go test ./internal/server -run '^Test(DetectEngine|Registry|Subscribe)' -v`; expected FAIL.
+- [ ] Step 2: run `go test ./internal/server -run '^Test(Registry|Subscribe)' -v`; expected FAIL.
 - [ ] Step 3: implement.
 - [ ] Step 4: rerun; expected exactly 6 tests PASS.
 - [ ] Step 5: commit.
@@ -404,27 +425,28 @@ Spec: sections 9.2 (settings), 11.2, 11.3, 11.4 (CSP), 13 (security).
 Read first and reuse the shapes of sqltop `internal/web/server.go` (`requireToken`, `hostAllowed`, `securityHeaders`, `Listen`, `gracefulShutdown`) and `internal/web/browser.go`.
 
 Files:
-- Create: `internal/server/server.go`, `internal/server/settings.go`, `internal/server/browser.go`, `internal/server/embed.go` (`//go:embed all:dist`), `internal/server/dist/index.html` (placeholder until Task 16), `internal/server/server_test.go`, `internal/server/settings_test.go`
+- Create: `internal/server/server.go`, `internal/server/settings.go`, `internal/server/browser.go`, `internal/server/embed.go` (`//go:embed all:dist`), `internal/server/dist/index.html` and `internal/server/dist/text.html` (placeholders until Task 16), `internal/server/server_test.go`, `internal/server/settings_test.go`
 - Modify: `cmd/sql-plan-analyzer/main.go`
 
 Interfaces:
 - Consumes: `Registry`, `layout.Compute`.
-- Produces: `func New(reg *Registry, st *Settings) (*Server, error)` (random 32-byte token, hex); `func (s *Server) Handler() http.Handler`; `func (s *Server) Serve(ctx context.Context, port int) (url string, err error)`. Routes exactly as in 11.3, plus `GET /text` (the query text window page, `?t=` required). `type StatementResponse struct { Statement *plan.Statement; Layout layout.Result; Orientation string }` (`?orient=rtl|ttb`). `func LoadSettings(warn io.Writer) *Settings` (in-memory with a one-line warning when `os.UserConfigDir` fails), `(*Settings).Get() json.RawMessage`, `(*Settings).Put(json.RawMessage) error` (a JSON object of at most 64 KiB, stored in `<UserConfigDir>/sql-plan-analyzer/settings.json`).
+- Produces: `func New(reg *Registry, st *Settings) (*Server, error)` (random 32-byte token, hex); `func (s *Server) Handler() http.Handler`; `func (s *Server) Listen(port int) (url string, err error)` then `func (s *Server) Serve(ctx context.Context) error` (blocks until `ctx` ends). Routes as in 11.3, plus `POST /api/v1/plans/{id}/reload` (9.2: a changed entry is reloaded on click), `GET /api/v1/plans/{id}/text` (the companion text when there is one, else the statement texts joined in order with a blank line; served as `text/plain; charset=utf-8` for the Text tab and the `.sql` download), and `GET /text` (the query text window page, served from `dist/text.html`, `?t=` required). `GET /api/v1/plans/{id}` returns `PlanSummary{ID, Name, Engine; Statements []StatementSummary}` with, per statement, `Index, ParentIndex, Kind, FirstLine, Type, ElapsedMs, CPUMs, EstimatedCost, EstRows, ActualRows, OperationCount, WarningCount`, and the `Waits` and `Warnings` that the batch Overview (9.6) adds up. Upload: `multipart/form-data`, one part per file under the name `file`; a `.sql` part is paired with the plan part of the same base name; each part is limited to 64 MiB as it is read (413 beyond), and the request is refused as a whole when its plans would take the held files past the cap. Every JSON type uses lower camel case names. `type StatementResponse struct { Statement *plan.Statement; Layout layout.Result; Orientation string }` (`?orient=rtl|ttb`). `func LoadSettings(warn io.Writer) *Settings` (in-memory with a one-line warning when `os.UserConfigDir` fails), `(*Settings).Get() json.RawMessage`, `(*Settings).Put(json.RawMessage) error` (a JSON object of at most 64 KiB, stored in `<UserConfigDir>/sql-plan-analyzer/settings.json`).
 
 - [ ] Step 1: write the tests.
-  - `TestEveryAPIRouteNeedsToken`: every `/api/v1/*` route answers 401 without `X-Spa-Token`, with a wrong one, and with the token only in `?t=`; `/api/v1/events` and `/text` answer 401 without `?t=` and 200 with it.
-  - `TestForeignHostRefused`: `Host: evil.example:<port>` gets 403 on `/`, on an asset and on an API route.
+  - `TestEveryAPIRouteNeedsToken`: every `/api/v1/*` route except `/api/v1/events` answers 401 without `X-Spa-Token`, with a wrong one, and with the token only in `?t=`; separately, `/api/v1/events` and `/text` answer 401 without `?t=` and 200 with it.
+  - `TestForeignHostRefused`: `Host: evil.example:<port>`, `Host: 127.0.0.1:<other port>` and an empty `Host` get 403 on `/`, on an asset and on an API route; `127.0.0.1:<port>` and `localhost:<port>` pass. (sqltop answers 401 and accepts any port; this project does not.)
   - `TestHeadersOnEveryResponse`: every response, errors included, has the exact CSP of the Global Constraints, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, and no `Set-Cookie`.
   - `TestPageWithoutToken`: `/` and an asset answer 200 without token.
   - `TestRawIsAttachment`: `/raw` has `Content-Type: application/octet-stream` and `Content-Disposition: attachment`.
-  - `TestUploadLimits`: a chunked upload over 64 MiB without `Content-Length` gets 413 without the whole body being read.
+  - `TestUploadLimits`: a chunked upload with one part over 64 MiB without `Content-Length` gets 413 without the whole body being read; with `MaxHeldBytes` lowered, a request of two plans that would pass the cap is refused as a whole and the registry is unchanged.
+  - `TestJSONMatchesAPI`: for `row_par16`, the `statement` member of the API statement response equals the first element of `textout.JSON`'s `statements`.
   - `TestStatementResponse`: the `row_par16` statement response has node 10 with `selfElapsedMs` 199 ± 0.5, one layout box per node, and a `findings` field (an array, possibly empty).
   - `TestEventsStream`: an SSE client gets an event after `DELETE /api/v1/plans/{id}`.
-  - `TestSettingsFallback`: with `HOME` and `XDG_CONFIG_HOME` unset (`t.Setenv`), `LoadSettings` warns, and `Put` then `Get` round-trips.
+  - `TestSettingsFallback` (skipped on Windows, where `os.UserConfigDir` reads `%AppData%`): with `HOME` and `XDG_CONFIG_HOME` set empty (`t.Setenv`), `LoadSettings` warns, and `Put` then `Get` round-trips.
   - `TestSettingsRejectsNonObject`: `Put` of `[1]` and of 65 KiB fail.
-- [ ] Step 2: run `go test ./internal/server -run '^Test(EveryAPIRoute|ForeignHost|HeadersOnEvery|PageWithoutToken|RawIs|UploadLimits|StatementResponse|EventsStream|Settings)' -v`; expected FAIL.
+- [ ] Step 2: run `go test ./internal/server -run '^Test(EveryAPIRoute|ForeignHost|HeadersOnEvery|PageWithoutToken|RawIs|UploadLimits|JSONMatchesAPI|StatementResponse|EventsStream|Settings)' -v`; expected FAIL.
 - [ ] Step 3: implement; `main.go` serve mode loads the command-line files and folders, listens on `127.0.0.1:<port>`, prints the URL, opens the browser unless `-no-browser`.
-- [ ] Step 4: rerun; expected exactly 10 tests PASS. Remove the host check, rerun, see `TestForeignHostRefused` fail, restore.
+- [ ] Step 4: rerun; expected exactly 11 tests PASS. Remove the host check, rerun, see `TestForeignHostRefused` fail, restore.
 - [ ] Step 5: commit.
 
 ### Task 15: Watched folders
@@ -436,15 +458,15 @@ Files:
 - Modify: `cmd/sql-plan-analyzer/main.go` (`-watch`)
 
 Interfaces:
-- Produces: `func Watch(ctx context.Context, reg *Registry, dir string, every time.Duration)`; the command passes `2 * time.Second`.
+- Produces: `type Watcher struct` with `NewWatcher(reg *Registry, dir string) *Watcher`, `(*Watcher) Poll()` (one polling pass) and `(*Watcher) Run(ctx context.Context, every time.Duration)` (calls `Poll` on a ticker); the command passes `2 * time.Second`.
 
-- [ ] Step 1: write the tests, with `every = 20 * time.Millisecond`.
-  - `TestWatchNewFileOnceStable`: a file written in two halves 30 ms apart is added once, after two consecutive polls see the same size and modification time, and parses.
+- [ ] Step 1: write the tests, calling `Poll` by hand (no timing, so they cannot be flaky).
+  - `TestWatchNewFileOnceStable`: write half a plan, `Poll`, `Poll` with the file unchanged is when it may be added, so instead write the first half, `Poll`, append the second half (with a modification time one second later, `os.Chtimes`), `Poll`: not added yet; `Poll` again: added once, and it parses.
   - `TestWatchChangedFile`: rewriting a loaded file marks it `Changed`.
   - `TestWatchDeletedFile`: deleting a loaded file marks it `Missing`.
 - [ ] Step 2: run `go test ./internal/server -run '^TestWatch' -v`; expected FAIL.
 - [ ] Step 3: implement.
-- [ ] Step 4: rerun; expected exactly 3 tests PASS; `go test -race ./internal/server` passes.
+- [ ] Step 4: rerun; expected exactly 3 tests PASS; `go test -race ./internal/server` passes (a test of `Run` with a 20 ms ticker checks only that it calls `Poll` and stops with `ctx`).
 - [ ] Step 5: commit.
 
 ## Phase C: the page
@@ -456,7 +478,7 @@ Each front-end task ends with `npm --prefix web run build` writing to `internal/
 Spec: sections 9.4 (icons), 11.4, 13 (offline, dist drift).
 
 Files:
-- Create: `web/package.json`, `web/package-lock.json`, `web/.nvmrc` (`22`), `web/vite.config.ts`, `web/tsconfig.json`, `web/index.html`, `web/src/main.ts`, `web/src/App.svelte`, `web/src/lib/api.ts`, `web/src/lib/api.test.ts`, `web/src/lib/types.ts`, `web/public/icons/` (from `~/Sources/Repos/query-plan/css/qp_icons.png` and the icon rules of `qp.css`), `internal/server/dist_test.go`, `internal/server/websource_test.go`
+- Create: `web/package.json` (with `engines.node` `>=22` and Vitest's `happy-dom` environment, needed for `location` and `history` in tests), `web/text.html` and `web/src/text/main.ts` (second Vite entry, an empty page for now, so `dist/text.html` exists from this task on), `scripts/split-icons.go` (cuts `qp_icons.png` into one PNG per icon with `image/png`, from the positions in `qp.css`, which are in the 240 x 216 space of its `background-size` while the PNG is 320 x 288, so every position and size is scaled by 4/3; run once, output committed), `web/package-lock.json`, `web/.nvmrc` (`22`), `web/vite.config.ts`, `web/tsconfig.json`, `web/index.html`, `web/src/main.ts`, `web/src/App.svelte`, `web/src/lib/api.ts`, `web/src/lib/api.test.ts`, `web/src/lib/types.ts`, `web/public/icons/*.png` (one file per icon, shown with `<img>`, so the end-to-end test can read `naturalWidth`), `internal/server/dist_test.go`, `internal/server/websource_test.go`
 
 Interfaces:
 - Produces: `api.ts`: `token(): string` (read once from the `t` parameter, kept in memory, removed from the address bar with `history.replaceState`); `api<T>(path: string, init?: RequestInit): Promise<T>` (adds `X-Spa-Token`); `download(path: string, filename: string): Promise<void>` (fetch with the header, `blob:` URL); `events(onChange: () => void): () => void` (`EventSource` on `/api/v1/events?t=`). `types.ts` mirrors `plan.Plan`, `plan.Statement`, `plan.Node`, `layout.Result` and `StatementResponse` field for field.
@@ -465,7 +487,7 @@ Decisions: Vite `build.outDir = '../internal/server/dist'`, `build.emptyOutDir =
 
 - [ ] Step 1: write the Go tests.
   - `TestWebSourceHasNoRawHTML`: walks `web/src` and fails on `{@html`, `bind:innerHTML`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`, and on a static `style="` in a `.svelte` file, naming file and line.
-  - `TestDistIsOffline`: no file of the embedded `dist` references `http://` or `https://` in a `src`, `href`, `url(` or `import`.
+  - `TestDistIsOffline`: no file of the embedded `dist` references `http://` or `https://` in a `src` or `href` attribute, a CSS `url(`, or an `import` / `import(` specifier; other occurrences (`https://svelte.dev/e/...` in error strings, XML namespace URIs) are allowed, since a real Svelte 5 build contains them.
   - `TestDistMatchesSource`: when `SPA_CHECK_DIST=1`, runs `npm ci` and `vite build` in a temp copy of `web` with its own output folder, then compares file lists in both directions and bytes; otherwise `t.Skip("SPA_CHECK_DIST not set: dist drift not checked")`.
 - [ ] Step 2: write `api.test.ts`: `token()` reads `?t=abc` and `api` sends `X-Spa-Token: abc`.
 - [ ] Step 3: build the scaffold; run `go test ./internal/server -run '^Test(WebSource|DistIs)' -v` (expected exactly 2 PASS), `SPA_CHECK_DIST=1 go test ./internal/server -run '^TestDistMatchesSource$' -v` (expected 1 PASS), and `npm --prefix web test -- --run api` (PASS). Add `innerHTML` to a component, see `TestWebSourceHasNoRawHTML` fail, remove it.
@@ -476,12 +498,12 @@ Decisions: Vite `build.outDir = '../internal/server/dist'`, `build.emptyOutDir =
 Spec: sections 9.1, 9.2, 9.3.
 
 Files:
-- Create: `web/src/lib/stores.ts`, `web/src/lib/format.ts`, `web/src/lib/format.test.ts`, `web/src/components/PlanList.svelte`, `StatementTree.svelte`, `StatementHeader.svelte`, `Panels.svelte`
+- Create: `web/src/lib/fixtures/*.json` (from `go run ./cmd/sql-plan-analyzer -format json` on `row_par16`, `serial_above_overshoot2`, `compute_scalar_pass_through`, `spilltotempdb`, `Keyset Cursor`, plus the raw XML of `row_par16` for Task 22), `web/src/lib/stores.ts`, `web/src/lib/format.ts`, `web/src/lib/format.test.ts`, `web/src/components/PlanList.svelte`, `StatementTree.svelte`, `StatementHeader.svelte`, `Panels.svelte`
 - Modify: `web/src/App.svelte`
 
 Interfaces:
 - Produces: stores `plans`, `currentPlanId`, `currentStatementIndex`, `statement` (the loaded `StatementResponse`), `selectedNodeId`, `pinnedNodeIds`, `metric`, `settings` (loaded from `/api/v1/settings`, saved 500 ms after the last change); `format.ts`: `ms(v: number | null): string`, `count(v: number | null): string`, `bytes(v: number | null): string`, `share(v: number | null): string`.
-- Drag and drop and the Open button post to `POST /api/v1/plans`; a `.sql` dropped with a plan of the same base name is sent as its companion. The list refreshes on every SSE event.
+- Drag and drop and the Open button post to `POST /api/v1/plans` (multipart, Task 14); a `.sql` dropped with a plan of the same base name is sent as its companion. The list refreshes on every SSE event; a changed entry reloads through `POST /api/v1/plans/{id}/reload` on click. Light and dark themes follow `prefers-color-scheme` (11.4).
 
 - [ ] Step 1: write `format.test.ts`: `ms(1234567)` is `"1,234,567 ms (20 min 34 s)"`; `ms(null)` is `"n/a"`; `bytes(2048)` is `"2 KB"`; `share(null)` is `"n/a"`, never `"0 %"`.
 - [ ] Step 2: run `npm --prefix web test -- --run format`; expected FAIL; implement; expected PASS.
@@ -499,11 +521,11 @@ Interfaces:
 - Consumes: `StatementResponse.layout`, Task 17 stores.
 - Produces: `colorScale(value: number | null, max: number): string` (pale yellow to red; a neutral color for null). Clicking a node sets `selectedNodeId`.
 
-Decisions: labels and colors follow `metric` (the metrics of 9.4, shares of 8.1.5); exchanges carry the "unreliable" mark and are never colored by a self elapsed they do not have; edge width by rows or data size; edge color beyond an error factor of 10 either way; zoom 5 % to 400 %; search, collapse and keyboard as in 9.4.
+Decisions: labels and colors follow `metric` (the metrics of 9.4, shares of 8.1.5); exchanges carry the "unreliable" mark and are never colored by a self elapsed they do not have; edge width by rows or data size; edge color beyond an error factor of 10 either way; zoom 5 % to 400 %, drag panning, fit button, minimap, hover tooltip, the value written on each edge, the parallel, batch, warning and spill badges, cost filter, search, collapse and keyboard as in 9.4.
 
 - [ ] Step 1: write `colorScale.test.ts`: null gives the neutral color; 0 and `max` give the two ends.
 - [ ] Step 2: run, see FAIL, implement, see PASS.
-- [ ] Step 3: build. Check by hand on `row_par16`: node 10 is the hottest by self elapsed and the root Gather is not; collapse a subtree; search "Hash"; arrow keys move the selection.
+- [ ] Step 3: build. Check by hand on `row_par16`: node 10 is the hottest by self elapsed and the root Gather is not; fit; the cost filter fades nodes; collapse a subtree; search "Hash"; arrow keys move the selection.
 - [ ] Step 4: commit, with the build.
 
 ### Task 19: Grid, Top Operations and Plan Tree
@@ -514,11 +536,11 @@ Files:
 - Create: `web/src/components/Grid.svelte`, `ColumnChooser.svelte`, `web/src/lib/grid.ts`, `web/src/lib/grid.test.ts`, `web/src/lib/topops.ts`, `web/src/lib/topops.test.ts`, `web/src/lib/fixtures/*.json`, `web/src/tabs/TopOperations.svelte`, `web/src/tabs/PlanTree.svelte`
 
 Interfaces:
-- Produces: `grid.ts`: `sortRows<T>(rows: T[], key: keyof T, dir: 'asc' | 'desc'): T[]` (nulls last both ways), `filterRows<T>(rows: T[], filters: Record<string, string>): T[]`, `toTSV<T>(rows: T[], columns: (keyof T)[]): string`. `topops.ts`: `operatorRows(st: Statement): Row[]` (one row per node; plus "CPU not reported by any operator" when `unattributedCpuMs` is set; plus "wait at exchange N not explained by its branch" for each exchange whose wait exceeds 10 % of `elapsedMs`); `segmentRows(st: Statement): Row[]` (a segment is folded under its parent when the parent's segment CPU is within 10 % of its own, my call for "nearly the same weight", written in a comment).
+- Produces: `grid.ts`: `sortRows<T>(rows: T[], key: keyof T, dir: 'asc' | 'desc'): T[]` (nulls last both ways), `filterRows<T>(rows: T[], filters: Record<string, string>): T[]`, `toTSV<T>(rows: T[], columns: (keyof T)[]): string`. `topops.ts`: `operatorRows(st: Statement): Row[]` (one row per node; plus "CPU not reported by any operator" when `unattributedCpuMs` is set; plus "wait at exchange N not explained by its branch" for each exchange whose wait exceeds 10 % of `elapsedMs`); `segmentRows(st: Statement): Row[]` (a child segment is folded under its parent segment when the parent's value of the current sort metric is at most 1.1 times the child's: the parent adds almost nothing of that metric; my call for "nearly the same weight", written in a comment).
 
 - [ ] Step 1: commit fixtures made with `go run ./cmd/sql-plan-analyzer -format json` for `row_par16` and `serial_above_overshoot2`, and write the tests.
-  - `grid.test.ts`: nulls sort last ascending and descending; `toTSV` replaces tabs and newlines inside cells by spaces.
-  - `topops.test.ts`: `row_par16` sorted by self elapsed has node 10 first and no exchange first, and an unattributed row of 667 ± 2 ms; `serial_above_overshoot2` has an exchange wait row for node 6 ranked above the Sort (node 12); `row_par16` segment rows have no elapsed value.
+  - `grid.test.ts`: nulls sort last ascending and descending; `filterRows` with `{operator: "hash"}` keeps only rows whose operator contains "hash" case-insensitively; `toTSV` replaces tabs and newlines inside cells by spaces.
+  - `topops.test.ts`: `row_par16` sorted by self elapsed has node 10 first among operator rows and no exchange first, and an unattributed row of 667 ± 2 ms; its exchange wait rows are node 0 (574 ms) and node 11 (503 ms), measured by the plan review, and they rank above node 10 when wait rows are included, which is what 8.1.2 asks (the waits are where that statement's time went); in segments mode sorted by rows, a high-volume branch with little CPU is not folded; `serial_above_overshoot2` has an exchange wait row for node 6 ranked above the Sort (node 12); `row_par16` segment rows have no elapsed value.
 - [ ] Step 2: run, see FAIL, implement, see PASS.
 - [ ] Step 3: build. Check by hand: a grid row selects the node in the diagram; the column chooser lists every attribute; Segments mode says why elapsed is missing on a parallel plan.
 - [ ] Step 4: commit, with the build.
@@ -535,7 +557,7 @@ Interfaces:
 
 - [ ] Step 1: write the tests: every attribute of a fixture node is in exactly one group; estimated and actual rows are on one line; `highlight` marks an error factor of 10 and not 9.9; `tokenize` gives `CONVERT_IMPLICIT` as a `function` token and `'a -- b'` as one `string` token.
 - [ ] Step 2: run, see FAIL, implement, see PASS.
-- [ ] Step 3: build. Check by hand: pin a node and compare it with another; the filter finds `EstimateRebinds`; the per-thread table marks the coordinator and the busiest thread.
+- [ ] Step 3: build. Check by hand: pin a node and compare it with another; the filter finds `EstimateRebinds`; copy a value, a group and the whole panel; an `Expr` link opens the Expressions tab; the per-thread table marks the coordinator and the busiest thread.
 - [ ] Step 4: commit, with the build.
 
 ### Task 21: Overview tab
@@ -546,9 +568,9 @@ Files:
 - Create: `web/src/tabs/Overview.svelte`, `web/src/lib/overview.ts`, `web/src/lib/overview.test.ts`, `web/src/lib/waits.ts`
 
 Interfaces:
-- Produces: `overviewGroups(st: Statement): Group[]`; `waitMeaning(type: string): string | null` (the types listed in 9.6, prefixes for `PAGEIOLATCH_`, `LCK_M_`, `HT`, `BP`); `waitRatio(st: Statement): number | null` (total wait time over elapsed).
+- Produces: `overviewGroups(st: Statement): Group[]`; `waitMeaning(type: string): string | null` (the types listed in 9.6, prefixes for `PAGEIOLATCH_`, `LCK_M_`, `HT`, `BP`); `waitRatio(st: Statement): number | null` (total wait time over elapsed); `batchOverview(p: PlanSummary): Group[]` for the root of a multi-statement plan (totals, waits and warnings added up, statements ranked by elapsed or estimated cost). The Compilation group uses the names recorded in `lab/capture/README.md` (Task 0) for the plan guide, Query Store hints, dispatcher and `UsePlan`.
 
-- [ ] Step 1: write the tests on fixtures: `compute_scalar_pass_through` has a wait ratio of 25/20 and no label containing "share"; `spilltotempdb` shows "operator counters exceed the statement totals" and no unattributed CPU; `waitMeaning("PAGEIOLATCH_SH")` is not null.
+- [ ] Step 1: write the tests on fixtures: `compute_scalar_pass_through` has a wait ratio of 25/20 and no label containing "share"; `spilltotempdb` shows "operator counters exceed the statement totals" and no unattributed CPU; `waitMeaning("PAGEIOLATCH_SH")` is not null; on `forced_qs` the Compilation group shows "plan forced (USE PLAN hint or Query Store)"; `batchOverview` on a multi-statement fixture ranks the statements by elapsed.
 - [ ] Step 2: run, see FAIL, implement, see PASS.
 - [ ] Step 3: build. Check by hand on a plan with a memory grant and on the root of a multi-statement plan.
 - [ ] Step 4: commit, with the build.
@@ -562,9 +584,10 @@ Files:
 
 Interfaces:
 - Consumes: `Statement.tabs`, `findings`, `/api/v1/plans/{id}/raw`.
-- The text window opens with `window.open('/text?t=' + token() + '&plan=' + id, '_blank', 'noopener')`; it shows where the text comes from, the truncation banner and the identifiers of 9.8, and follows the selected statement through a `BroadcastChannel` named `spa-selection`. `xmlFold.ts`: `foldXml(text: string): Line[]` (with depth) and `findNode(lines: Line[], nodeId: number): number` (the line of `<RelOp NodeId="N"`).
+- The Text tab and the text window read `GET /api/v1/plans/{id}/text`; the `.sql` download saves it through `download`.
+- The text window opens with `window.open('/text?t=' + token() + '&plan=' + id, '_blank', 'noopener')`; it shows where the text comes from, the truncation banner and the identifiers of 9.8, and follows the selected statement through a `BroadcastChannel` named `spa-selection`. `xmlFold.ts`: `foldXml(text: string): Line[]` (with depth) and `findNode(lines: Line[], statementId: number, nodeId: number): number` (the line of `<RelOp NodeId="N"` inside the `StatementId` statement, since node ids restart in every statement).
 
-- [ ] Step 1: write `xmlFold.test.ts`: depths of a three-level document; `findNode` finds node 10 of a fixture.
+- [ ] Step 1: write `xmlFold.test.ts`: depths of a three-level document; `findNode` finds node 10 of `row_par16`'s raw XML fixture, and in a two-statement document finds node 1 of the second statement, not of the first.
 - [ ] Step 2: run, see FAIL, implement, see PASS.
 - [ ] Step 3: build. Check by hand: a tab without content is hidden; Missing indexes shows no DDL; the text window on `long_statement.sqlplan` shows the banner, and with a `long_statement.sql` beside it, the companion text.
 - [ ] Step 4: commit, with the build.
@@ -573,7 +596,7 @@ Interfaces:
 
 Spec: section 13 (security, offline, front end).
 
-Read first: sqltop `internal/web/e2e_test.go` (`launchChromium`, `lookChromium`, `findDeno`) and `internal/web/testdata/e2e-driver.js`.
+Read first: sqltop `internal/web/e2e_test.go` (`launchChromium`, `lookChromium`), `internal/web/filter_logic_test.go` (`findDeno`) and `internal/web/testdata/e2e-driver.js`.
 
 Files:
 - Create: `internal/server/e2e_test.go`, `internal/server/testdata/e2e-driver.js`, `internal/server/testdata/hostile.sqlplan` (built from a small corpus plan: object name `<script>alert(1)</script>`, a predicate with `<img src=x onerror=alert(1)>`, an alias `javascript:alert(1)`, a statement text with Cyrillic and Chinese characters)
@@ -589,13 +612,13 @@ Files:
 Spec: sections 6, 14, 17.
 
 Files:
-- Create: `scripts/release.sh`, `NOTICE`, `CHANGELOG.md`, `web/src/components/About.svelte`
+- Create: `scripts/release.sh`, `NOTICE`, `CHANGELOG.md`, `web/src/components/About.svelte`, `.github/workflows/ci.yml` (on push: `go test ./...` on Linux, macOS and Windows; on ubuntu, also `SPA_CHECK_DIST=1` and `SPA_E2E_REQUIRED=1` with Node 22, Deno and Chrome installed, which is what sections 11.4 and 13 rely on)
 - Modify: `README.md`, `.gitignore` (`dist-release/`)
 
 - [ ] Step 1: `scripts/release.sh <version>` builds with `CGO_ENABLED=0` for the five targets into `dist-release/`, named `sql-plan-analyzer_<version>_<target>` (`.exe` on Windows), and writes `SHA256SUMS`. Run it: five binaries, and `sha256sum -c SHA256SUMS` OK.
 - [ ] Step 2: `NOTICE` and the About panel: MIT (this project); `extract.py` logic (MIT, Erik Darling); Microsoft icons (CC BY 4.0); Fat Cow overlays; Svelte and every production front-end dependency with its license (from `npm ls --omit=dev --all`).
 - [ ] Step 3: README (what it is, install, usage with the flags of 11.2, the three plan types, a screenshot of `row_par16`) and a CHANGELOG entry for 1.0.0.
-- [ ] Step 4: `go vet ./... && go test ./...` pass; commit.
+- [ ] Step 4: rebuild the front end (the About panel is new) and commit `dist` with it; `go vet ./... && go test ./...` pass; `SPA_CHECK_DIST=1 go test ./internal/server -run '^TestDistMatchesSource$'` passes; commit.
 
 ### Task 25: Step 0, Performance Studio (controller, not a subagent)
 

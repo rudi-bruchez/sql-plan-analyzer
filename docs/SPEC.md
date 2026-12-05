@@ -137,7 +137,7 @@ Unattributed CPU and invariants, on every statement that has `QueryTimeStats` an
 - `EstimateExecutions` does not exist in showplan. Estimated executions = 1 + `EstimateRebinds` + `EstimateRewinds`. Estimated total rows = `EstimateRows` x estimated executions.
 - Actual total rows = the sum of `ActualRows` over threads. Logical executions are decided by the operator's position, as `extract.py` 1.6.1 does (`rebinds_child`, `thread_local`), not by the pattern of the counters, which cannot tell the cases apart (measured by the second panel: the same "one execution on every thread" is 16 full scans below a per-thread spool and one shared scan elsewhere). In a serial plan, `ActualExecutions`. In a parallel branch, an operator on the inner side of a Nested Loops (or the third input of an Adaptive Join) with no exchange between it and that join runs whole executions on each thread: the sum over threads. Elsewhere threads share each execution, and an exchange is always treated as shared even on the inner side of a Nested Loops (lab plan `batch_hash_table_build`: one outer row, 1 execution on each of 12 threads, one real execution, where `extract.py` gives 12): the maximum over threads, which also gives N, not N x DOP, for a parallel branch rebound N times under a serial Nested Loops. Known miss, inherited from `extract.py`: a shared parallel scan on the inner side of a serial Nested Loops above a Gather Streams gives DOP executions instead of 1 (lab plan `nl_scalar_then_par`); it stays in the corpus as an expected failure until a rule fixes it.
 - Actual rows per execution = actual total rows / logical executions. An operator with zero executions was not executed and shows "not executed", never a division.
-- The estimate error factor compares estimated total rows with actual total rows, both over all executions, shown in both directions (10x over, 10x under). Dividing summed rows by summed executions in a parallel branch divides by the DOP and reports exact estimates as 16x errors on a DOP 16 plan (`extract.py` did so before 1.5.7).
+- The estimate error factor compares actual rows per execution (actual total rows / logical executions) with `EstimateRows`, shown in both directions (10x over, 10x under). Comparing totals reports 16x on `nl_spool_dop16` node 5, whose single estimated execution runs once per thread, with an exact estimate per execution (found by the plan review panel). The execution count error (logical executions against estimated executions) is shown next to it, not folded into the factor. Dividing summed rows by summed executions in a parallel branch divides by the DOP and reports exact estimates as 16x errors on a DOP 16 plan (`extract.py` did so before 1.5.7).
 
 #### 8.1.4 Where extract.py is wrong
 
@@ -215,7 +215,7 @@ Panels are resizable and collapsible. The diagram and the tab area can be arrang
 
 ### 9.3 Statements
 
-- A tree of the batch or procedure: statements, `IF` and `WHILE` conditions (`StmtCond`), nested calls when the plan has them. Columns: statement text (first line), estimated cost and its share, duration and CPU when actual, estimated and actual rows, operation count, warning count. Sortable.
+- A tree of the batch or procedure: statements, `IF` and `WHILE` conditions (`StmtCond`), nested calls when the plan has them, cursor statements (`StmtCursor`) with one child per cursor operation (`PopulateQuery`, `FetchQuery`), each with its own operator tree. Columns: statement text (first line), estimated cost and its share, duration and CPU when actual, estimated and actual rows, operation count, warning count. Sortable.
 - Selecting a statement loads its plan in every panel.
 - Statement header, one line always visible: statement text (first line, the full text folds out, syntax colored), plan type in words, elapsed, CPU, DOP, and the count of warnings and spills. Everything else about the statement is in the Overview tab (section 9.6).
 - PostgreSQL: one statement per file; the header shows planning and execution time.
@@ -407,7 +407,7 @@ The watched folder is polled every two seconds with the standard library (my cal
   - `GET /api/v1/plans/{id}/raw`: the original file, as `application/octet-stream` with `Content-Disposition: attachment`, never rendered by the browser.
   - `GET /api/v1/settings` and `PUT /api/v1/settings`: interface settings (section 9.2).
   - `GET /api/v1/events?t=<token>`: server-sent events for the plan list (watched folders, reloads).
-- Plans are parsed once and kept in memory; statements are computed on first request and cached. The files held add up to at most 128 MiB (my call: parsing takes about 8.5 times the file size in memory, section 6, so about 1 GiB resident); beyond it a new plan is refused with a message saying which plans to close. Files from the command line or a folder load in name order, and those beyond the cap are listed as not loaded.
+- Plans are parsed once and kept in memory; statements are computed in full when the plan is loaded (my call after the plan review: simpler, and the cap of 128 MiB bounds the cost). The files held add up to at most 128 MiB (my call: parsing takes about 8.5 times the file size in memory, section 6, so about 1 GiB resident); beyond it a new plan is refused with a message saying which plans to close. Files from the command line or a folder load in name order, and those beyond the cap are listed as not loaded.
 
 ### 11.4 Front end
 
@@ -420,7 +420,7 @@ The watched folder is polled every two seconds with the standard library (my cal
 
 ## 12. Text and JSON output
 
-`-format text` prints, per statement, in this fixed order (this tool's own; extract.py's order differs): plan type, plan warnings, timing, top operators by self time (or by estimated own cost on an estimated plan, saying so), top segments, top operators by data volume, estimate errors, parallelism, parameters, memory grant, waits, analysis findings, missing indexes as hints, and the operator tree. `-format json` gives the same content as the API's statement response, minus layout. Strings from the plan are stripped of control characters in text output (extract.py's `clean`), so a crafted plan cannot forge section headers in what a model reads.
+`-format text` prints, per statement, in this fixed order (this tool's own; extract.py's order differs): plan type, plan warnings, timing, top operators by self time (or by estimated own cost on an estimated plan, saying so), top segments, top operators by data volume, estimate errors, parallelism, parameters, memory grant, waits, analysis findings, missing indexes as hints, and the operator tree. `-format json` gives the same content as the API's statement response, minus layout. Strings from the plan are flattened to one line in text output, every control character removed, newline and tab included (extract.py's `clean`), so a crafted plan cannot forge section headers in what a model reads. The statement text is the one exception: it is printed line by line, each line prefixed by `| `.
 
 ## 13. Tests
 
