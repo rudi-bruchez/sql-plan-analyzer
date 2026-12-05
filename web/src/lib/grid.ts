@@ -100,3 +100,13 @@ export function barPercent(isShare: boolean, value: number | null, max: number):
   if (!(max > 0)) return 0;
   return Math.min(100, (Math.abs(value) / max) * 100);
 }
+
+/** Writes text to the clipboard; false when the browser refuses. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}

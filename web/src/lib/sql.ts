@@ -8,7 +8,7 @@ export interface Token {
   text: string;
 }
 
-const KEYWORDS = new Set(
+export const KEYWORDS = new Set(
   (
     'add all alter and any as asc begin between by case cast close commit convert count create cross current ' +
     'cursor deallocate declare default delete desc distinct drop else end exec execute exists fetch for from ' +

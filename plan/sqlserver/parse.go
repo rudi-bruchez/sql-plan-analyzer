@@ -370,6 +370,14 @@ func (b *builder) relOp(st *plan.Statement, el *elem, parent *plan.Node) {
 			b.threads(n, k)
 		case k.name == "Warnings":
 			n.Warnings = append(n.Warnings, readWarnings(k, n.ID)...)
+		case k.name == "OutputList":
+			for _, c := range k.all("ColumnReference") {
+				n.OutputList = append(n.OutputList, columnRef(c))
+			}
+		case k.name == "MemoryFractions":
+			for _, a := range k.attrs {
+				n.Attributes = append(n.Attributes, plan.Attribute{Name: "MemoryFractions." + a.Name.Local, Value: a.Value, Group: groupOther})
+			}
 		case op == nil && k.name != "RelOp" && !relOpNonOperator[k.name]:
 			op = k
 		}
@@ -478,6 +486,7 @@ func (b *builder) threads(n *plan.Node, rti *elem) {
 		}
 		n.Threads = append(n.Threads, tc)
 	}
+	n.BusiestThread = busiestThread(n.Threads)
 }
 
 // childRelOps returns the RelOp elements nested in el without crossing
@@ -659,4 +668,27 @@ func seekPredicates(sp *elem) string {
 	}
 	collect(sp)
 	return strings.Join(keys, ", ")
+}
+
+// busiestThread returns the worker thread with the most actual rows, the
+// lowest thread number on a tie, or nil when there are fewer than two
+// worker threads or none returned a row. Thread 0, the coordinator, is left
+// out, as in the parallel-skew rule: its rows are not the branch's work.
+func busiestThread(ts []plan.ThreadCounters) *int {
+	workers := 0
+	best := -1
+	var most float64
+	for _, t := range ts {
+		if t.Thread == 0 {
+			continue
+		}
+		workers++
+		if t.Rows > most || (t.Rows == most && most > 0 && t.Thread < best) {
+			best, most = t.Thread, t.Rows
+		}
+	}
+	if workers < 2 || best < 0 {
+		return nil
+	}
+	return &best
 }

@@ -28,6 +28,10 @@ selectedNodeId.subscribe((id) => {
 });
 /** Operators pinned for comparison in the properties panel. */
 export const pinnedNodeIds = writable<number[]>([]);
+/** The active tab of the tab area (spec 9.1); other panels open a tab by setting it. */
+export const activeTab = writable<string>('Overview');
+/** The expression an Expr link asked the Expressions tab to show, or null. */
+export const selectedExpression = writable<string | null>(null);
 
 export type Arrangement = 'stacked' | 'side';
 

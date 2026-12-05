@@ -207,9 +207,17 @@ type Node struct {
 	SegmentReads    *float64 `json:"segmentReads"`
 	SegmentSkips    *float64 `json:"segmentSkips"`
 
-	Threads    []ThreadCounters `json:"threads"`
-	Warnings   []Warning        `json:"warnings"`
-	Attributes []Attribute      `json:"attributes"`
+	Threads []ThreadCounters `json:"threads"`
+	// BusiestThread is the worker thread (not thread 0, the coordinator)
+	// with the most actual rows, the lowest number on a tie; nil when the
+	// node has fewer than two worker threads or none returned a row. The
+	// properties panel marks it in the per-thread table (spec 9.5).
+	BusiestThread *int `json:"busiestThread"`
+	// OutputList holds the columns of the RelOp's OutputList, written as
+	// SSMS writes them (columnRef).
+	OutputList []string    `json:"outputList"`
+	Warnings   []Warning   `json:"warnings"`
+	Attributes []Attribute `json:"attributes"`
 }
 
 // NewNode returns a node with ParentID -1 and empty slices.
@@ -444,6 +452,9 @@ func (n Node) MarshalJSON() ([]byte, error) {
 	}
 	if a.Threads == nil {
 		a.Threads = []ThreadCounters{}
+	}
+	if a.OutputList == nil {
+		a.OutputList = []string{}
 	}
 	if a.Warnings == nil {
 		a.Warnings = []Warning{}

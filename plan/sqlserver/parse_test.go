@@ -3,10 +3,12 @@ package sqlserver
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -328,4 +330,81 @@ func TestStatementAttributes(t *testing.T) {
 	if got != "TSQLUserDefinedFunctionsNotParallelizable" {
 		t.Errorf("QueryPlan.NonParallelPlanReason = %q, want TSQLUserDefinedFunctionsNotParallelizable", got)
 	}
+}
+
+// TestOutputList: a node keeps its OutputList columns, written as SSMS
+// writes them (row_par16 node 0: the Gather Streams outputs s.name and the
+// two aggregates).
+func TestOutputList(t *testing.T) {
+	p := readFile(t, testcorpus.Path(t, "lab/panel1/row_par16.sqlplan"))
+	n := p.Statements[0].Node(0)
+	if n == nil {
+		t.Fatal("row_par16: no node 0")
+	}
+	want := []string{"[spa_review_fable].[dbo].[small].[name] as [s].[name]", "[Expr1002]", "[Expr1003]"}
+	if !slices.Equal(n.OutputList, want) {
+		t.Errorf("node 0 OutputList = %q, want %q", n.OutputList, want)
+	}
+}
+
+// TestMemoryFractions: the MemoryFractions of a node are kept as attributes,
+// so the properties panel leaves nothing out (row_par16 node 1, a Sort:
+// Input="0.428571" Output="1").
+func TestMemoryFractions(t *testing.T) {
+	p := readFile(t, testcorpus.Path(t, "lab/panel1/row_par16.sqlplan"))
+	n := p.Statements[0].Node(1)
+	got := map[string]string{}
+	for _, a := range n.Attributes {
+		got[a.Name] = a.Value
+	}
+	if got["MemoryFractions.Input"] != "0.428571" || got["MemoryFractions.Output"] != "1" {
+		t.Errorf("node 1 memory fractions: Input %q Output %q, want 0.428571 and 1", got["MemoryFractions.Input"], got["MemoryFractions.Output"])
+	}
+}
+
+// TestBusiestThread: the busiest thread is the worker thread with the most
+// actual rows, the lowest number on a tie; the coordinator (thread 0) is not
+// a candidate, and a node with fewer than two worker threads has none.
+func TestBusiestThread(t *testing.T) {
+	p := readFile(t, testcorpus.Path(t, "lab/panel1/row_par16.sqlplan"))
+	st := p.Statements[0]
+	for id, want := range map[int]int{11: 14, 1: 1} {
+		// node 11: thread 14 has 1,440,000 rows; node 1 (Sort): threads 1
+		// and 11 both have 25 rows, the most.
+		if got := st.Node(id).BusiestThread; got == nil || *got != want {
+			t.Errorf("node %d BusiestThread = %s, want %d", id, fmtThread(got), want)
+		}
+	}
+	if got := st.Node(0).BusiestThread; got != nil {
+		t.Errorf("node 0 (thread 0 only) BusiestThread = %d, want none", *got)
+	}
+	tc := func(thread int, rows float64) plan.ThreadCounters {
+		return plan.ThreadCounters{Thread: thread, Rows: rows}
+	}
+	for _, c := range []struct {
+		name string
+		ts   []plan.ThreadCounters
+		want int // -1: none
+	}{
+		{"coordinator busiest", []plan.ThreadCounters{tc(0, 100), tc(1, 5), tc(2, 6)}, 2},
+		{"one worker", []plan.ThreadCounters{tc(0, 0), tc(1, 5)}, -1},
+		{"no rows", []plan.ThreadCounters{tc(1, 0), tc(2, 0)}, -1},
+		{"tie", []plan.ThreadCounters{tc(3, 7), tc(2, 7), tc(1, 1)}, 2},
+	} {
+		got := busiestThread(c.ts)
+		if (c.want < 0) != (got == nil) || (got != nil && *got != c.want) {
+			shown := "none"
+			if got != nil {
+				shown = fmt.Sprint(*got)
+			}
+			t.Errorf("%s: busiestThread = %s, want %d", c.name, shown, c.want)
+		}
+	}
+}
+
+func fmtThread(p *int) string {
+	if p == nil {
+		return "none"
+	}
+	return fmt.Sprint(*p)
 }

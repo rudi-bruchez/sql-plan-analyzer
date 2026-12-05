@@ -164,7 +164,8 @@ const EMPTY: Omit<Row, 'key' | 'kind' | 'nodeId' | 'operator'> = {
   hasChildren: false,
 };
 
-function costShare(n: Node, basis: CostBasis, segment: boolean): number | null {
+/** The measured cost share of a node or its segment on the chosen basis (spec 8.1.5). */
+export function costShare(n: Node, basis: CostBasis, segment: boolean): number | null {
   if (segment) return basis === 'cpu' ? n.segmentCpuShare : basis === 'io' ? n.segmentIoShare : n.segmentCombinedShare;
   return basis === 'cpu' ? n.cpuShare : basis === 'io' ? n.ioShare : n.combinedShare;
 }

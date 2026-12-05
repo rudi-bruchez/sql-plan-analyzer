@@ -10,7 +10,7 @@
   import { untrack } from 'svelte';
   import { bytes, count, ms, num, share } from '../lib/format';
   import { factor } from '../lib/diagram';
-  import { barPercent, cellText, filterProblem, toTSV, type Dir } from '../lib/grid';
+  import { barPercent, cellText, copyText, filterProblem, toTSV, type Dir } from '../lib/grid';
   import { selectedNodeId, setSetting, settings } from '../lib/stores';
   import type { Column, Row } from '../lib/topops';
   import ColumnChooser from './ColumnChooser.svelte';
@@ -131,12 +131,7 @@
   let copied = $state('');
 
   async function copy(text: string, what: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      copied = `${what} copied`;
-    } catch {
-      copied = 'Copy refused by the browser';
-    }
+    copied = (await copyText(text)) ? `${what} copied` : 'Copy refused by the browser';
     setTimeout(() => (copied = ''), 1500);
   }
 

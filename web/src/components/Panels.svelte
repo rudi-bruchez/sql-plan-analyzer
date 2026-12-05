@@ -6,8 +6,9 @@
   import Diagram from './Diagram.svelte';
   import PlanTree from '../tabs/PlanTree.svelte';
   import TopOperations from '../tabs/TopOperations.svelte';
+  import Properties from './Properties.svelte';
   import { dragSize } from '../lib/resize';
-  import { selectedNodeId, setSetting, settings, statement } from '../lib/stores';
+  import { activeTab, pinnedNodeIds, selectedNodeId, setSetting, settings, statement } from '../lib/stores';
 
   const TABS = [
     'Overview',
@@ -24,16 +25,25 @@
     'XML',
   ];
 
-  let tab = $state('Overview');
+
+  const DEFAULT_PROPS_WIDTH = 320;
 
   const side = $derived($settings.arrangement === 'side');
   const sizes = $derived($settings.sizes ?? {});
   const collapsed = $derived($settings.collapsed ?? {});
   const tabsSize = $derived(sizes[side ? 'tabsWidth' : 'tabsHeight'] ?? (side ? 520 : 260));
-  const propsWidth = $derived(sizes.properties ?? 320);
+  const propsWidth = $derived(sizes.properties ?? DEFAULT_PROPS_WIDTH);
 
   const st = $derived($statement?.statement ?? null);
   const selected = $derived(st && $selectedNodeId !== null ? st.nodes.find((n) => n.id === $selectedNodeId) ?? null : null);
+  // Pinned panels stay on their node; the selected node gets its own panel
+  // unless it is pinned already.
+  const pinned = $derived(st ? $pinnedNodeIds.filter((id) => st.nodes.some((n) => n.id === id)) : []);
+
+  function toggleWide() {
+    const half = Math.round(window.innerWidth / 2);
+    setSize('properties', propsWidth >= half ? DEFAULT_PROPS_WIDTH : half);
+  }
 
   function setSize(name: string, n: number) {
     setSetting('sizes', { ...($settings.sizes ?? {}), [name]: n });
@@ -78,14 +88,22 @@
         <button type="button" class="collapse" onclick={() => toggle('properties')} title="Collapse or expand">
           {collapsed.properties ? '◂' : '▸'}
         </button>
-        {#if !collapsed.properties}<span class="title">Properties</span>{/if}
+        {#if !collapsed.properties}
+          <span class="title">Properties</span>
+          <button type="button" class="arrangement" onclick={toggleWide} title="Widen to half the screen, or back">
+            {propsWidth >= Math.round(window.innerWidth / 2) ? 'Narrow' : 'Widen'}
+          </button>
+        {/if}
       </div>
       {#if !collapsed.properties}
-        <div class="body placeholder">
-          {#if selected}
-            {selected.physicalOp} (node {selected.id})
-          {:else}
-            Select an operator.
+        <div class="propsbody">
+          {#each pinned as id (id)}
+            <Properties nodeId={id} pinned />
+          {/each}
+          {#if selected && !pinned.includes(selected.id)}
+            <Properties nodeId={selected.id} />
+          {:else if !selected && pinned.length === 0}
+            <div class="body placeholder">Select an operator.</div>
           {/if}
         </div>
       {/if}
@@ -107,19 +125,19 @@
       </button>
       {#if !collapsed.tabs}
         {#each TABS as t (t)}
-          <button type="button" role="tab" class="tab" class:active={t === tab} aria-selected={t === tab} onclick={() => (tab = t)}>
+          <button type="button" role="tab" class="tab" class:active={t === $activeTab} aria-selected={t === $activeTab} onclick={() => activeTab.set(t)}>
             {t === 'Top Ops' && st && st.type !== 'actual' ? 'Top Ops (estimated)' : t}
           </button>
         {/each}
       {/if}
     </div>
     {#if !collapsed.tabs}
-      {#if tab === 'Top Ops'}
+      {#if $activeTab === 'Top Ops'}
         <div class="body"><TopOperations /></div>
-      {:else if tab === 'Plan Tree'}
+      {:else if $activeTab === 'Plan Tree'}
         <div class="body"><PlanTree /></div>
       {:else}
-        <div class="body placeholder">{tab}</div>
+        <div class="body placeholder">{$activeTab}</div>
       {/if}
     {/if}
   </section>
@@ -168,6 +186,12 @@
     flex: 1;
     overflow: auto;
     padding: 0.5rem;
+  }
+  .propsbody {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    min-width: 0;
   }
   .placeholder {
     color: var(--muted);

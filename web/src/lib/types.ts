@@ -135,6 +135,10 @@ export interface Node {
   segmentSkips: number | null;
 
   threads: ThreadCounters[];
+  /** The worker thread with the most actual rows (Go decides); null when fewer than two workers or no rows. */
+  busiestThread: number | null;
+  /** The OutputList columns, as SSMS writes them. */
+  outputList: string[];
   warnings: Warning[];
   attributes: Attribute[];
 }
