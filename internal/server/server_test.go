@@ -576,15 +576,15 @@ func TestPlanListShowsTypeCountDuration(t *testing.T) {
 	}
 
 	// Statements of different types make "mixed"; one without elapsed time
-	// makes the total null.
+	// adds nothing to the total.
 	ms := 5.0
 	e := &Entry{ID: "9", Plan: &plan.Plan{Statements: []*plan.Statement{
 		{Type: plan.PlanActual, ElapsedMs: &ms},
 		{Type: plan.PlanEstimated},
 	}}}
 	it := itemOf(e)
-	if it.PlanType != "mixed" || it.StatementCount != 2 || it.ElapsedMs != nil {
-		t.Errorf("mixed plan: type %q, count %d, elapsed %v; want mixed, 2, nil", it.PlanType, it.StatementCount, it.ElapsedMs)
+	if it.PlanType != "mixed" || it.StatementCount != 2 || it.ElapsedMs == nil || *it.ElapsedMs != 5 {
+		t.Errorf("mixed plan: type %q, count %d, elapsed %v; want mixed, 2, 5", it.PlanType, it.StatementCount, it.ElapsedMs)
 	}
 	e.Plan.Statements[1] = &plan.Statement{Type: plan.PlanActual, ElapsedMs: &ms}
 	if it := itemOf(e); it.PlanType != "actual" || it.ElapsedMs == nil || *it.ElapsedMs != 10 {
@@ -759,5 +759,54 @@ func TestServeReturnsOnListenerError(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve on a closed listener did not return")
+	}
+}
+
+func TestPlanListElapsedSkipsUnmeasured(t *testing.T) {
+	ts := newTestServer(t)
+	// deleted_scan: two actual statements of 2 ms and 1 ms.
+	data, err := os.ReadFile(testcorpus.Path(t, "corpus/deleted_scan.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := []byte(`<QueryTimeStats CpuTime="2" ElapsedTime="2" />`)
+	if bytes.Count(data, first) != 1 {
+		t.Fatalf("deleted_scan: %d copies of %s, want 1", bytes.Count(data, first), first)
+	}
+	unmeasured := bytes.Replace(data, first, nil, 1)
+	est, err := os.ReadFile(testcorpus.Path(t, "lab/capture/batch_comments.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name    string
+		data    []byte
+		elapsed string
+	}{
+		{"deleted_scan.sqlplan", data, "3"},
+		{"deleted_scan_one_untimed.sqlplan", unmeasured, "1"},
+		{"batch_comments.sqlplan", est, "null"},
+	} {
+		e, err := ts.reg.AddUpload(c.name, c.data, nil)
+		if err != nil || e.Plan == nil {
+			t.Fatalf("%s: %v %s", c.name, err, e.Err)
+		}
+		if c.name == "deleted_scan_one_untimed.sqlplan" && (len(e.Plan.Statements) != 2 || e.Plan.Statements[0].ElapsedMs != nil || e.Plan.Statements[1].ElapsedMs == nil) {
+			t.Fatalf("%s: the edit did not leave statement 0 untimed and statement 1 timed", c.name)
+		}
+		var list []map[string]json.RawMessage
+		json.Unmarshal(ts.do(t, "GET", "/api/v1/plans", ts.token, nil).Body.Bytes(), &list)
+		var got map[string]json.RawMessage
+		for _, it := range list {
+			if string(it["id"]) == `"`+e.ID+`"` {
+				got = it
+			}
+		}
+		if got == nil {
+			t.Fatalf("%s: not in the plan list", c.name)
+		}
+		if string(got["elapsedMs"]) != c.elapsed {
+			t.Errorf("%s: elapsedMs %s, want %s", c.name, got["elapsedMs"], c.elapsed)
+		}
 	}
 }

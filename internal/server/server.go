@@ -283,8 +283,10 @@ type PlanItem struct {
 	NotLoaded bool        `json:"notLoaded"`
 
 	// What the list shows of a loaded plan (spec 9.2): the plan type of its
-	// statements, or "mixed" when they differ; the statement count; the
-	// total elapsed time when every statement has one, else null.
+	// statements, or "mixed" when they differ; the statement count; the sum
+	// of the elapsed times of the statements that have one, null only when
+	// none has (an estimated plan). SET and DECLARE statements of an actual
+	// plan have no QueryTimeStats and must not hide the batch total.
 	PlanType       string   `json:"planType"`
 	StatementCount int      `json:"statementCount"`
 	ElapsedMs      *float64 `json:"elapsedMs"`
@@ -303,18 +305,17 @@ func itemOf(e *Entry) PlanItem {
 	it.StatementCount = len(sts)
 	it.PlanType = string(sts[0].Type)
 	var total float64
-	all := true
+	measured := false
 	for _, st := range sts {
 		if string(st.Type) != it.PlanType {
 			it.PlanType = planTypeMixed
 		}
-		if st.ElapsedMs == nil {
-			all = false
-		} else {
+		if st.ElapsedMs != nil {
 			total += *st.ElapsedMs
+			measured = true
 		}
 	}
-	if all {
+	if measured {
 		it.ElapsedMs = &total
 	}
 	return it
