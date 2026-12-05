@@ -381,6 +381,7 @@ export interface StatementSummary {
   cpuMs: number | null;
   estimatedCost: number;
   estRows: number | null;
+  /** The statement's RowsReturned, as the Overview shows it (Go). */
   actualRows: number | null;
   operationCount: number;
   warningCount: number;

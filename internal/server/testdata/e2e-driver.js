@@ -167,6 +167,21 @@ const hostileFields = async () => {
 
 await send("Page.navigate", { url: pageURL });
 out.listed = await until("document.querySelectorAll('nav.plans li').length === 2");
+
+// F5: the address no longer holds the token, the page still lists the
+// plans. The marker tells the reloaded document from the old one.
+const reload = async (ready) => {
+  await ev("globalThis.__beforeReload = true");
+  await send("Page.reload");
+  return await until("!globalThis.__beforeReload && " + ready);
+};
+out.listedAfterReload = await reload("document.querySelectorAll('nav.plans li').length === 2");
+if (!out.listedAfterReload) {
+  // Nothing below can run on an empty list: report now.
+  console.log(JSON.stringify(out));
+  ws.close();
+  Deno.exit(0);
+}
 out.scriptsAtLoad = await ev("document.querySelectorAll('script').length");
 
 for (const name of ["hostile.sqlplan", "row_par16.sqlplan"]) {

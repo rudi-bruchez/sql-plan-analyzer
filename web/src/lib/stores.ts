@@ -161,16 +161,25 @@ function clearStatement(): void {
 let planRequest = 0;
 
 /**
- * Opens a plan: reloads it first when its file changed (spec 9.2). Only the
- * last click counts: an earlier request that answers late is dropped.
+ * Opens a plan: reloads it first when its file changed (spec 9.2) or when
+ * it is listed not loaded (the server checks the cap again). A missing file
+ * is not reloaded: the server refuses and keeps the plan it holds, which is
+ * then shown with the server's message. Only the last click counts: an
+ * earlier request that answers late is dropped.
  */
 export async function openPlan(item: PlanItem): Promise<void> {
   const req = ++planRequest;
   errorMessage.set('');
+  let note = '';
   try {
-    if (item.changed) {
-      await api<PlanItem>(`/api/v1/plans/${encodeURIComponent(item.id)}/reload`, { method: 'POST' });
-      planVersion.update((v) => v + 1);
+    if (item.changed || item.notLoaded) {
+      try {
+        await api<PlanItem>(`/api/v1/plans/${encodeURIComponent(item.id)}/reload`, { method: 'POST' });
+        planVersion.update((v) => v + 1);
+      } catch (e) {
+        if (!item.missing || item.notLoaded) throw e;
+        note = message(e);
+      }
       if (req !== planRequest) return;
       await refreshPlans();
     }
@@ -179,6 +188,7 @@ export async function openPlan(item: PlanItem): Promise<void> {
     currentPlanId.set(item.id);
     summary.set(s);
     clearStatement();
+    if (note) errorMessage.set(note);
     const first = s.statements.find((st) => st.operationCount > 0) ?? s.statements[0];
     if (first) await openStatement(first.index);
   } catch (e) {

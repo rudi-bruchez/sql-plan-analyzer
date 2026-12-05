@@ -3,7 +3,7 @@
 
 import { get } from 'svelte/store';
 import { CHANNEL, readMessage, type SelectionMessage } from './channel';
-import { currentPlanId, currentStatementIndex, openPlan, openStatement, plans } from './stores';
+import { currentPlanId, currentStatementIndex, openPlan, openStatement, plans, planVersion } from './stores';
 
 /** The main page's side: posts every selection, opens what the window asks for. Returns the stop function. */
 export function shareSelection(): () => void {
@@ -16,11 +16,16 @@ export function shareSelection(): () => void {
       type: 'selection',
       plan: get(currentPlanId),
       statement: get(currentStatementIndex),
+      version: get(planVersion),
       initial,
     };
     ch.postMessage(m);
   };
-  const stops = [currentPlanId.subscribe(() => post()), currentStatementIndex.subscribe(() => post())];
+  const stops = [
+    currentPlanId.subscribe(() => post()),
+    currentStatementIndex.subscribe(() => post()),
+    planVersion.subscribe(() => post()),
+  ];
   ch.onmessage = async (e: MessageEvent) => {
     const m = readMessage(e.data);
     if (m?.type === 'hello') post(true);

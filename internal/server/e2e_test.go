@@ -176,6 +176,7 @@ type e2eResult struct {
 	Dialogs       []string           `json:"dialogs"`
 	CSP           []string           `json:"csp"`
 	Listed        bool               `json:"listed"`
+	ListedReload  bool               `json:"listedAfterReload"`
 	ScriptsAtLoad int                `json:"scriptsAtLoad"`
 	Plans         map[string]e2ePlan `json:"plans"`
 	InjectedMain  e2eInjected        `json:"injectedMain"`
@@ -273,6 +274,9 @@ func TestE2E(t *testing.T) {
 
 	if !got.Listed {
 		t.Fatal("the plan list never showed the two plans; nothing below means anything")
+	}
+	if !got.ListedReload {
+		t.Fatalf("after a reload of the page (F5) the plan list no longer shows the two plans: the session was lost; problems: %v", got.Problems)
 	}
 	for _, name := range []string{"hostile.sqlplan", "row_par16.sqlplan"} {
 		p, ok := got.Plans[name]

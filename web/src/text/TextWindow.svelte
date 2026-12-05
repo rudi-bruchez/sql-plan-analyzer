@@ -7,16 +7,20 @@
   import { onMount } from 'svelte';
   import BatchText from '../components/BatchText.svelte';
   import { api, apiText, download, token } from '../lib/api';
-  import { CHANNEL, readMessage, type SelectionMessage } from '../lib/channel';
+  import { CHANNEL, readMessage, windowAction, type SelectionMessage } from '../lib/channel';
   import { copyText } from '../lib/grid';
   import type { PlanSummary } from '../lib/types';
 
-  // Read once, before anything else: token() removes t from the address.
+  // Read once, before anything else: token() removes t from the address
+  // and keeps it for a reload of this window.
   token();
   let planId = $state<string | null>(new URL(location.href).searchParams.get('plan'));
   let summary = $state<PlanSummary | null>(null);
   let text = $state<string | null>(null);
   let selected = $state<number | null>(null);
+  // The main page's planVersion the text was loaded under; null until the
+  // first selection message.
+  let version: number | null = null;
   let error = $state('');
   let copied = $state('');
   let channel: BroadcastChannel | null = null;
@@ -72,14 +76,14 @@
     channel.onmessage = (e: MessageEvent) => {
       const m = readMessage(e.data);
       if (m?.type !== 'selection' || m.plan === null) return;
-      if (m.plan !== planId) {
-        if (m.initial) return;
-        planId = m.plan;
-        selected = m.statement;
-        load(m.plan);
-        return;
-      }
+      const action = windowAction({ plan: planId, version }, m);
+      if (action === 'ignore') return;
+      version = m.version;
       selected = m.statement;
+      if (action === 'load') {
+        planId = m.plan;
+        load(m.plan);
+      }
     };
     post({ type: 'hello' });
     return () => channel?.close();

@@ -1,20 +1,48 @@
 // Access to the JSON API (spec 11.3). The token comes from the t parameter
-// of the address the browser was sent to; it is kept in memory only and
-// removed from the address bar, so it reaches neither the history nor a
-// copied link. No cookie, ever.
+// of the address the browser was sent to; it is removed from the address
+// bar, so it reaches neither the history nor a copied link, and kept in
+// sessionStorage, so that reloading the page (F5) does not end the session.
+// sessionStorage is per tab and per origin (port included), survives a
+// reload and is never sent to the server. No cookie, ever.
 
 const HEADER = 'X-Spa-Token';
 
 let cached: string | null = null;
 
-/** The token, read once from the t parameter, then kept in memory. */
+const STORAGE_KEY = 'spa-token';
+
+function stored(): string | null {
+  try {
+    return sessionStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function store(t: string): void {
+  try {
+    sessionStorage.setItem(STORAGE_KEY, t);
+  } catch {
+    // Storage refused: the session then lasts until the page is reloaded.
+  }
+}
+
+/**
+ * The token: the t parameter when the address has one, else the one kept
+ * in sessionStorage by an earlier load of this tab. Read once, then kept in
+ * memory.
+ */
 export function token(): string {
   if (cached !== null) return cached;
   const url = new URL(location.href);
-  cached = url.searchParams.get('t') ?? '';
-  if (url.searchParams.has('t')) {
+  const fromURL = url.searchParams.get('t');
+  if (fromURL !== null) {
+    cached = fromURL;
+    store(fromURL);
     url.searchParams.delete('t');
     history.replaceState(null, '', url.pathname + url.search + url.hash);
+  } else {
+    cached = stored() ?? '';
   }
   return cached;
 }
@@ -49,7 +77,8 @@ export async function apiText(path: string): Promise<string> {
 /**
  * Opens the query text window of a plan (spec 9.8) in a new browser tab.
  * The token travels in the URL, as for the events stream: the window's own
- * token() reads it and removes it from its address bar.
+ * token() reads it, keeps it in the window's sessionStorage and removes it
+ * from its address bar.
  */
 export function openTextWindow(id: string): void {
   window.open('/text?t=' + token() + '&plan=' + id, '_blank', 'noopener');

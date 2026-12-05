@@ -1,7 +1,7 @@
 <script lang="ts">
   // The plan list (spec 9.2): one entry per file, grouped by folder, with
   // engine, plan type in words, statement count and total duration.
-  import { ms, planTypeWords } from '../lib/format';
+  import { details, status } from '../lib/planList';
   import { currentPlanId, openPlan, plans, removePlan, uploadFiles } from '../lib/stores';
   import type { PlanItem } from '../lib/types';
   import About from './About.svelte';
@@ -22,21 +22,6 @@
     if (!folder) return '';
     const parts = folder.split(/[\\/]/).filter(Boolean);
     return (parts[parts.length - 1] ?? folder) + '/';
-  }
-
-  function status(p: PlanItem): string {
-    if (p.missing) return 'file missing';
-    if (p.notLoaded) return 'not loaded (over the 128 MiB cap)';
-    if (p.err) return p.err;
-    return '';
-  }
-
-  function details(p: PlanItem): string {
-    if (!p.planType) return '';
-    const parts = [p.engine === 'postgres' ? 'PostgreSQL' : 'SQL Server', planTypeWords(p.planType)];
-    parts.push(`${p.statementCount} statement${p.statementCount === 1 ? '' : 's'}`);
-    if (p.elapsedMs !== null) parts.push(ms(p.elapsedMs));
-    return parts.join(', ');
   }
 
   // Every entry opens on click: a broken or not loaded plan answers 409

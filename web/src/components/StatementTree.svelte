@@ -26,7 +26,7 @@
     { key: 'elapsedMs', label: 'Elapsed', title: 'Measured elapsed time (QueryTimeStats)', numeric: true },
     { key: 'cpuMs', label: 'CPU', title: 'Measured CPU time (QueryTimeStats)', numeric: true },
     { key: 'estRows', label: 'Est. rows', title: 'Estimated rows of the root operator', numeric: true },
-    { key: 'actualRows', label: 'Actual rows', title: 'Measured rows of the root operator', numeric: true },
+    { key: 'actualRows', label: 'Actual rows', title: 'Measured rows returned: the root operator\'s, or the first operator\'s with counters below it', numeric: true },
     { key: 'operationCount', label: 'Ops', title: 'Operator count', numeric: true },
     { key: 'warningCount', label: 'Warnings', title: 'Warnings of the statement and its operators', numeric: true },
   ];

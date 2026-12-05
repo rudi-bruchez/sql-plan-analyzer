@@ -8,6 +8,7 @@ async function load() {
 
 describe('api', () => {
   beforeEach(() => {
+    sessionStorage.clear();
     history.replaceState(null, '', '/?t=abc');
   });
   afterEach(() => {
@@ -19,6 +20,23 @@ describe('api', () => {
     expect(token()).toBe('abc');
     expect(location.search).toBe('');
     expect(token()).toBe('abc');
+  });
+
+  it('token survives a reload of the page, whose address no longer holds it', async () => {
+    const first = await load();
+    expect(first.token()).toBe('abc');
+    expect(location.search).toBe('');
+    // F5: a fresh module, an address without t.
+    const again = await load();
+    expect(again.token()).toBe('abc');
+  });
+
+  it('token prefers the t parameter to the one kept from before', async () => {
+    (await load()).token();
+    history.replaceState(null, '', '/?t=new');
+    expect((await load()).token()).toBe('new');
+    history.replaceState(null, '', '/');
+    expect((await load()).token()).toBe('new');
   });
 
   it('api sends the token in X-Spa-Token', async () => {
