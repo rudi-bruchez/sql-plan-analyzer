@@ -404,7 +404,7 @@ Files:
 
 Interfaces:
 - Consumes: `textout.LoadBytes`, `textout.DetectEngine`.
-- Produces: `var MaxHeldBytes int64 = 128 << 20` (a variable so tests can lower it); `type Entry struct { ID, Path, Folder, Name string; Size int64; Engine plan.Engine; Plan *plan.Plan; Raw, Companion []byte; Err string; Changed, Missing, NotLoaded bool }` (`Raw` is what `/raw` and the XML tab serve, and counts toward the cap with `Companion`; JSON omits `Raw` and `Companion`); `func NewRegistry() *Registry` and methods `AddFile(path string) (*Entry, error)` (reads `<base>.sql` beside it as the companion when present), `AddFolder(dir string) ([]*Entry, error)` (one level, name order, entries beyond the cap marked `NotLoaded`; files with a plan extension are always listed, a broken one with its error; files with another extension only when `DetectEngine` recognizes them; `.sql` files are never listed, they are companions), `AddUpload(name string, data, companion []byte) (*Entry, error)`, `Remove(id string) bool`, `List() []*Entry`, `Get(id string) (*Entry, bool)`, `MarkChanged(path string)`, `MarkMissing(path string)`, `Reload(id string) error`, `Subscribe() (<-chan struct{}, func())` (a signal after every change). The registry takes an engine override (`-engine`) at construction: `NewRegistry(engine plan.Engine)`.
+- Produces: `var MaxHeldBytes int64 = 128 << 20` (a variable so tests can lower it); `type Entry struct { ID, Path, Folder, Name string; Size int64; Engine plan.Engine; Plan *plan.Plan; Raw, Companion []byte; Err string; Changed, Missing, NotLoaded bool }` (`Raw` is what `/raw` and the XML tab serve, and counts toward the cap with `Companion`; JSON omits `Raw` and `Companion`); `func NewRegistry(engine plan.Engine) *Registry` (`engine` is the `-engine` override; empty means detect) and methods `AddFile(path string) (*Entry, error)` (reads `<base>.sql` beside it as the companion when present), `AddFolder(dir string) ([]*Entry, error)` (one level, name order, entries beyond the cap marked `NotLoaded`; files with a plan extension are always listed, a broken one with its error; files with another extension only when `DetectEngine` recognizes them; `.sql` files are never listed, they are companions), `AddUpload(name string, data, companion []byte) (*Entry, error)`, `Remove(id string) bool`, `List() []*Entry`, `Get(id string) (*Entry, bool)`, `MarkChanged(path string)`, `MarkMissing(path string)`, `Reload(id string) error`, `Subscribe() (<-chan struct{}, func())` (a signal after every change).
 
 - [ ] Step 1: write the tests.
   - `TestRegistryCompanion`: a folder holding `long_statement.sqlplan` and a `long_statement.sql` lists one entry, whose statement has `TextSource == "companion"`.
@@ -461,7 +461,7 @@ Interfaces:
 - Produces: `type Watcher struct` with `NewWatcher(reg *Registry, dir string) *Watcher`, `(*Watcher) Poll()` (one polling pass) and `(*Watcher) Run(ctx context.Context, every time.Duration)` (calls `Poll` on a ticker); the command passes `2 * time.Second`.
 
 - [ ] Step 1: write the tests, calling `Poll` by hand (no timing, so they cannot be flaky).
-  - `TestWatchNewFileOnceStable`: write half a plan, `Poll`, `Poll` with the file unchanged is when it may be added, so instead write the first half, `Poll`, append the second half (with a modification time one second later, `os.Chtimes`), `Poll`: not added yet; `Poll` again: added once, and it parses.
+  - `TestWatchNewFileOnceStable`: write the first half of a plan, `Poll`; append the second half and move its modification time one second later (`os.Chtimes`), `Poll`: not added yet (size and time differ from the previous pass); `Poll` again with nothing changed: added once, and it parses. A file is added only when two consecutive passes see the same size and modification time.
   - `TestWatchChangedFile`: rewriting a loaded file marks it `Changed`.
   - `TestWatchDeletedFile`: deleting a loaded file marks it `Missing`.
 - [ ] Step 2: run `go test ./internal/server -run '^TestWatch' -v`; expected FAIL.
@@ -498,7 +498,7 @@ Decisions: Vite `build.outDir = '../internal/server/dist'`, `build.emptyOutDir =
 Spec: sections 9.1, 9.2, 9.3.
 
 Files:
-- Create: `web/src/lib/fixtures/*.json` (from `go run ./cmd/sql-plan-analyzer -format json` on `row_par16`, `serial_above_overshoot2`, `compute_scalar_pass_through`, `spilltotempdb`, `Keyset Cursor`, plus the raw XML of `row_par16` for Task 22), `web/src/lib/stores.ts`, `web/src/lib/format.ts`, `web/src/lib/format.test.ts`, `web/src/components/PlanList.svelte`, `StatementTree.svelte`, `StatementHeader.svelte`, `Panels.svelte`
+- Create: `web/src/lib/fixtures/*.json` (from `go run ./cmd/sql-plan-analyzer -format json` on `row_par16`, `serial_above_overshoot2`, `compute_scalar_pass_through`, `spilltotempdb`, `Keyset Cursor`, `forced_qs`, plus the raw XML of `row_par16` for Task 22), `web/src/lib/stores.ts`, `web/src/lib/format.ts`, `web/src/lib/format.test.ts`, `web/src/components/PlanList.svelte`, `StatementTree.svelte`, `StatementHeader.svelte`, `Panels.svelte`
 - Modify: `web/src/App.svelte`
 
 Interfaces:
@@ -568,9 +568,9 @@ Files:
 - Create: `web/src/tabs/Overview.svelte`, `web/src/lib/overview.ts`, `web/src/lib/overview.test.ts`, `web/src/lib/waits.ts`
 
 Interfaces:
-- Produces: `overviewGroups(st: Statement): Group[]`; `waitMeaning(type: string): string | null` (the types listed in 9.6, prefixes for `PAGEIOLATCH_`, `LCK_M_`, `HT`, `BP`); `waitRatio(st: Statement): number | null` (total wait time over elapsed); `batchOverview(p: PlanSummary): Group[]` for the root of a multi-statement plan (totals, waits and warnings added up, statements ranked by elapsed or estimated cost). The Compilation group uses the names recorded in `lab/capture/README.md` (Task 0) for the plan guide, Query Store hints, dispatcher and `UsePlan`.
+- Produces: `overviewGroups(st: Statement): Group[]`; `waitMeaning(type: string): string | null` (the types listed in 9.6, prefixes for `PAGEIOLATCH_`, `LCK_M_`, `HT`, `BP`); `waitRatio(st: Statement): number | null` (total wait time over elapsed); `batchOverview(sts: StatementSummary[]): Group[]` for the root of a multi-statement plan (totals, waits and warnings added up, statements ranked by elapsed or estimated cost). The Compilation group uses the names recorded in `lab/capture/README.md` (Task 0) for the plan guide, Query Store hints, dispatcher and `UsePlan`.
 
-- [ ] Step 1: write the tests on fixtures: `compute_scalar_pass_through` has a wait ratio of 25/20 and no label containing "share"; `spilltotempdb` shows "operator counters exceed the statement totals" and no unattributed CPU; `waitMeaning("PAGEIOLATCH_SH")` is not null; on `forced_qs` the Compilation group shows "plan forced (USE PLAN hint or Query Store)"; `batchOverview` on a multi-statement fixture ranks the statements by elapsed.
+- [ ] Step 1: write the tests on fixtures: `compute_scalar_pass_through` has a wait ratio of 25/20 and no label containing "share"; `spilltotempdb` shows "operator counters exceed the statement totals" and no unattributed CPU; `waitMeaning("PAGEIOLATCH_SH")` is not null; on `forced_qs` the Compilation group shows "plan forced (USE PLAN hint or Query Store)"; `batchOverview` on three `StatementSummary` values built in the test ranks them by elapsed and adds up their waits.
 - [ ] Step 2: run, see FAIL, implement, see PASS.
 - [ ] Step 3: build. Check by hand on a plan with a memory grant and on the root of a multi-statement plan.
 - [ ] Step 4: commit, with the build.
