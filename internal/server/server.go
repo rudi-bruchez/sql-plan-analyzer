@@ -1,0 +1,676 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime"
+	"net"
+	"net/http"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/layout"
+	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
+	"github.com/rudi-bruchez/sql-plan-analyzer/plan/sqlserver"
+)
+
+// CSP is the Content Security Policy of every response (spec 11.4).
+const CSP = "default-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+// tokenHeader carries the token on API requests; the events stream and the
+// query text window take it in the URL parameter t instead (spec 11.3).
+const tokenHeader = "X-Spa-Token"
+
+// distFiles is the served build. A variable so tests can add an asset.
+var distFiles fs.FS = mustSub(distFS, "dist")
+
+func mustSub(f fs.FS, dir string) fs.FS {
+	sub, err := fs.Sub(f, dir)
+	if err != nil {
+		panic(err)
+	}
+	return sub
+}
+
+// Server serves the page and the JSON API on 127.0.0.1 (spec 11.3).
+type Server struct {
+	reg      *Registry
+	settings *Settings
+	token    string
+	listener net.Listener
+	port     int // 0 until Listen: every Host is then refused
+}
+
+// New returns a server for reg and st with a random token.
+func New(reg *Registry, st *Settings) (*Server, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return nil, fmt.Errorf("server: token: %w", err)
+	}
+	for _, name := range []string{"index.html", "text.html"} {
+		if _, err := fs.Stat(distFiles, name); err != nil {
+			return nil, fmt.Errorf("server: embedded build: %w", err)
+		}
+	}
+	return &Server{reg: reg, settings: st, token: hex.EncodeToString(raw[:])}, nil
+}
+
+// Listen binds 127.0.0.1:port, 0 for any free port, and returns the URL to
+// open, token included. There is no option to bind another address.
+func (s *Server) Listen(port int) (string, error) {
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return "", fmt.Errorf("server: listen: %w", err)
+	}
+	s.listener = ln
+	s.port = ln.Addr().(*net.TCPAddr).Port
+	return fmt.Sprintf("http://127.0.0.1:%d/?t=%s", s.port, s.token), nil
+}
+
+// Close releases the socket of a server that is not serving.
+func (s *Server) Close() error {
+	if s.listener == nil {
+		return nil
+	}
+	return s.listener.Close()
+}
+
+// shutdownGrace is how long Serve waits for connections to drain.
+var shutdownGrace = 2 * time.Second
+
+// Serve serves on the socket of Listen until ctx ends, then shuts down.
+// Every request context derives from ctx, so an open events stream ends at
+// once instead of holding the shutdown for the grace period.
+func (s *Server) Serve(ctx context.Context) error {
+	if s.listener == nil {
+		return errors.New("server: Serve before Listen")
+	}
+	srv := &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+		defer cancel()
+		if err := srv.Shutdown(sctx); err != nil {
+			srv.Close()
+		}
+	}()
+	err := srv.Serve(s.listener)
+	<-done
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// Handler returns the routes behind the security layers: headers first, so
+// that refusals carry them too, then the Host check, then the token.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	// Every /api/ path but the events stream goes through the token check,
+	// unknown ones included; the API mux answers 404 and 405 behind it.
+	apiMux := http.NewServeMux()
+	mux.Handle("/api/", s.requireHeaderToken(apiMux))
+	api := apiMux.HandleFunc
+	api("GET /api/v1/plans", s.listPlans)
+	api("POST /api/v1/plans", s.upload)
+	api("GET /api/v1/plans/{id}", s.getPlan)
+	api("DELETE /api/v1/plans/{id}", s.deletePlan)
+	api("POST /api/v1/plans/{id}/reload", s.reloadPlan)
+	api("GET /api/v1/plans/{id}/statements/{n}", s.getStatement)
+	api("GET /api/v1/plans/{id}/raw", s.getRaw)
+	api("GET /api/v1/plans/{id}/text", s.getText)
+	api("GET /api/v1/settings", s.getSettings)
+	api("PUT /api/v1/settings", s.putSettings)
+	mux.Handle("GET /api/v1/events", s.requireURLToken(http.HandlerFunc(s.events)))
+	mux.Handle("GET /text", s.requireURLToken(http.HandlerFunc(s.textPage)))
+	mux.HandleFunc("/", s.asset)
+	return securityHeaders(s.hostCheck(mux))
+}
+
+// securityHeaders sets the headers every response carries (spec 11.3).
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", CSP)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// hostCheck refuses a Host other than 127.0.0.1:<port> or
+// localhost:<port>, against DNS rebinding: a page whose name now resolves
+// to 127.0.0.1 still sends its own name. A missing Host and another port
+// are refused too.
+func (s *Server) hostCheck(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.hostAllowed(r.Host) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) hostAllowed(host string) bool {
+	if s.port == 0 {
+		return false
+	}
+	h, p, err := net.SplitHostPort(host)
+	if err != nil || p != strconv.Itoa(s.port) {
+		return false
+	}
+	return h == "127.0.0.1" || strings.EqualFold(h, "localhost")
+}
+
+func (s *Server) tokenOK(got string) bool {
+	return subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1
+}
+
+// requireHeaderToken guards an API route: the token in X-Spa-Token only.
+func (s *Server) requireHeaderToken(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.tokenOK(r.Header.Get(tokenHeader)) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requireURLToken guards the events stream and the text window, which a
+// browser opens from a URL: the token in the parameter t only.
+func (s *Server) requireURLToken(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.tokenOK(r.URL.Query().Get("t")) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// asset serves the page and the built files without token: they hold no
+// plan data. Read from the embedded build directly rather than through
+// http.FileServer, whose error responses drop Cache-Control.
+func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+	if name == "" {
+		name = "index.html"
+	}
+	s.serveFile(w, name)
+}
+
+// textPage serves the query text window (spec 9.8).
+func (s *Server) textPage(w http.ResponseWriter, r *http.Request) {
+	s.serveFile(w, "text.html")
+}
+
+func (s *Server) serveFile(w http.ResponseWriter, name string) {
+	if !fs.ValidPath(name) {
+		http.NotFound(w, nil)
+		return
+	}
+	st, err := fs.Stat(distFiles, name)
+	if err != nil || st.IsDir() {
+		http.NotFound(w, nil)
+		return
+	}
+	data, err := fs.ReadFile(distFiles, name)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	ct := mime.TypeByExtension(path.Ext(name))
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Write(data)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// PlanItem is one entry of the plan list: the Entry without its plan and
+// its bytes, so the list stays small.
+type PlanItem struct {
+	ID        string      `json:"id"`
+	Name      string      `json:"name"`
+	Folder    string      `json:"folder"`
+	Path      string      `json:"path"`
+	Size      int64       `json:"size"`
+	Engine    plan.Engine `json:"engine"`
+	Err       string      `json:"err"`
+	Changed   bool        `json:"changed"`
+	Missing   bool        `json:"missing"`
+	NotLoaded bool        `json:"notLoaded"`
+}
+
+func itemOf(e *Entry) PlanItem {
+	return PlanItem{ID: e.ID, Name: e.Name, Folder: e.Folder, Path: e.Path, Size: e.Size,
+		Engine: e.Engine, Err: e.Err, Changed: e.Changed, Missing: e.Missing, NotLoaded: e.NotLoaded}
+}
+
+func items(es []*Entry) []PlanItem {
+	out := make([]PlanItem, len(es))
+	for i, e := range es {
+		out[i] = itemOf(e)
+	}
+	return out
+}
+
+func (s *Server) listPlans(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, items(s.reg.List()))
+}
+
+// loadedPlan returns the entry of the request's {id} and its plan, or
+// answers 404 (unknown) or 409 (not loaded, or failed to parse).
+func (s *Server) loadedPlan(w http.ResponseWriter, r *http.Request) (*Entry, bool) {
+	e, ok := s.reg.Get(r.PathValue("id"))
+	if !ok {
+		http.Error(w, "no such plan", http.StatusNotFound)
+		return nil, false
+	}
+	if e.Plan == nil {
+		msg := e.Err
+		if msg == "" {
+			msg = "plan not loaded"
+		}
+		http.Error(w, msg, http.StatusConflict)
+		return nil, false
+	}
+	return e, true
+}
+
+// StatementSummary is one statement of the statements tree, with what the
+// batch Overview adds up (spec 9.6).
+type StatementSummary struct {
+	Index          int            `json:"index"`
+	ParentIndex    int            `json:"parentIndex"`
+	Kind           string         `json:"kind"`
+	FirstLine      string         `json:"firstLine"`
+	Type           plan.PlanType  `json:"type"`
+	ElapsedMs      *float64       `json:"elapsedMs"`
+	CPUMs          *float64       `json:"cpuMs"`
+	EstimatedCost  float64        `json:"estimatedCost"`
+	EstRows        *float64       `json:"estRows"`
+	ActualRows     *float64       `json:"actualRows"`
+	OperationCount int            `json:"operationCount"`
+	WarningCount   int            `json:"warningCount"`
+	Waits          []plan.Wait    `json:"waits"`
+	Warnings       []plan.Warning `json:"warnings"`
+}
+
+// PlanSummary is the plan header and its statements.
+type PlanSummary struct {
+	ID         string             `json:"id"`
+	Name       string             `json:"name"`
+	Engine     plan.Engine        `json:"engine"`
+	Statements []StatementSummary `json:"statements"`
+}
+
+// firstLine returns the first line of text that is not blank, trimmed.
+func firstLine(text string) string {
+	for l := range strings.SplitSeq(text, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			return l
+		}
+	}
+	return ""
+}
+
+func summarize(st *plan.Statement) StatementSummary {
+	sum := StatementSummary{
+		Index: st.Index, ParentIndex: st.ParentIndex, Kind: st.Kind,
+		FirstLine: firstLine(st.Text), Type: st.Type,
+		ElapsedMs: st.ElapsedMs, CPUMs: st.CPUMs, EstimatedCost: st.EstimatedCost,
+		OperationCount: len(st.Nodes), Waits: st.Waits,
+	}
+	if sum.Waits == nil {
+		sum.Waits = []plan.Wait{}
+	}
+	if root := st.Root(); root != nil {
+		est := root.EstRows
+		sum.EstRows = &est
+		sum.ActualRows = root.ActualTotalRows
+	}
+	// The statement's own warnings, then every operator's.
+	sum.Warnings = append([]plan.Warning{}, st.Warnings...)
+	for _, n := range st.Nodes {
+		sum.Warnings = append(sum.Warnings, n.Warnings...)
+	}
+	sum.WarningCount = len(sum.Warnings)
+	return sum
+}
+
+func (s *Server) getPlan(w http.ResponseWriter, r *http.Request) {
+	e, ok := s.loadedPlan(w, r)
+	if !ok {
+		return
+	}
+	ps := PlanSummary{ID: e.ID, Name: e.Name, Engine: e.Engine, Statements: make([]StatementSummary, len(e.Plan.Statements))}
+	for i, st := range e.Plan.Statements {
+		ps.Statements[i] = summarize(st)
+	}
+	writeJSON(w, http.StatusOK, ps)
+}
+
+// StatementResponse is one statement with its diagram layout.
+type StatementResponse struct {
+	Statement   *plan.Statement `json:"statement"`
+	Layout      layout.Result   `json:"layout"`
+	Orientation string          `json:"orientation"`
+}
+
+// getStatement answers statement n, its position in the plan's statements
+// (the statement's Index), laid out for ?orient=rtl (default) or ttb.
+func (s *Server) getStatement(w http.ResponseWriter, r *http.Request) {
+	o := layout.RTL
+	switch v := r.URL.Query().Get("orient"); v {
+	case "", "rtl":
+	case "ttb":
+		o = layout.TTB
+	default:
+		http.Error(w, "orient: want rtl or ttb", http.StatusBadRequest)
+		return
+	}
+	n, err := strconv.Atoi(r.PathValue("n"))
+	if err != nil || n < 0 {
+		http.Error(w, "statement number: want 0 or more", http.StatusBadRequest)
+		return
+	}
+	e, ok := s.loadedPlan(w, r)
+	if !ok {
+		return
+	}
+	if n >= len(e.Plan.Statements) {
+		http.Error(w, "no such statement", http.StatusNotFound)
+		return
+	}
+	st := e.Plan.Statements[n]
+	writeJSON(w, http.StatusOK, StatementResponse{Statement: st, Layout: layout.Compute(st, o), Orientation: string(o)})
+}
+
+// getRaw sends the original file as a download, never rendered.
+func (s *Server) getRaw(w http.ResponseWriter, r *http.Request) {
+	e, ok := s.reg.Get(r.PathValue("id"))
+	if !ok {
+		http.Error(w, "no such plan", http.StatusNotFound)
+		return
+	}
+	if e.Raw == nil {
+		http.Error(w, "plan not loaded", http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", attachment(e.Name))
+	w.Write(e.Raw)
+}
+
+// attachment returns a Content-Disposition for a download named name.
+func attachment(name string) string {
+	if v := mime.FormatMediaType("attachment", map[string]string{"filename": name}); v != "" {
+		return v
+	}
+	return "attachment"
+}
+
+// getText answers the batch text for the Text tab and the .sql download:
+// the companion file when there is one, else the statement texts in order,
+// separated by a blank line.
+func (s *Server) getText(w http.ResponseWriter, r *http.Request) {
+	e, ok := s.loadedPlan(w, r)
+	if !ok {
+		return
+	}
+	text := e.Plan.CompanionText
+	if text == "" {
+		parts := make([]string, 0, len(e.Plan.Statements))
+		for _, st := range e.Plan.Statements {
+			parts = append(parts, st.Text)
+		}
+		text = strings.Join(parts, "\n\n")
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	io.WriteString(w, text)
+}
+
+func (s *Server) deletePlan(w http.ResponseWriter, r *http.Request) {
+	if !s.reg.Remove(r.PathValue("id")) {
+		http.Error(w, "no such plan", http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// reloadPlan reloads an entry (spec 9.2: a changed entry is reloaded on
+// click) and answers its new list item.
+func (s *Server) reloadPlan(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.reg.Get(id); !ok {
+		http.Error(w, "no such plan", http.StatusNotFound)
+		return
+	}
+	if err := s.reg.Reload(id); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	e, ok := s.reg.Get(id)
+	if !ok {
+		http.Error(w, "no such plan", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, itemOf(e))
+}
+
+func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.settings.Get())
+}
+
+func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxSettingsBytes+1))
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			http.Error(w, "settings too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := s.settings.Put(data); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// uploadName returns the part of a client file name after the last / or
+// \, whatever the platform: filepath.Base keeps "C:\x\y.sqlplan" whole on
+// Linux and makes "." of "".
+func uploadName(name string) string {
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	return strings.TrimSpace(name)
+}
+
+// uploadFile is one plan of an upload and its companion text.
+type uploadFile struct {
+	name      string
+	data      []byte
+	companion []byte
+}
+
+// upload adds the files of a multipart/form-data body, one part per file
+// under the name "file" (spec 11.3). A .sql part is the companion of the
+// plan part of the same base name. Each part is read through a limit of
+// 64 MiB (413 beyond, without reading the rest); the request is refused as
+// a whole when its files would take the plans held past MaxHeldBytes.
+func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, MaxHeldBytes+sqlserver.MaxPlanBytes+(1<<20))
+	mr, err := r.MultipartReader()
+	if err != nil {
+		http.Error(w, "want multipart/form-data: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	var plans []*uploadFile
+	companions := map[string][]byte{} // lower-case base name to text
+	var compNames []string
+	var total int64
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			uploadReadError(w, err)
+			return
+		}
+		if part.FormName() != "file" {
+			http.Error(w, "unexpected form field "+strconv.Quote(part.FormName()), http.StatusBadRequest)
+			return
+		}
+		name := uploadName(part.FileName())
+		if name == "" {
+			http.Error(w, "a file part has no name", http.StatusBadRequest)
+			return
+		}
+		// Part.Close would drain the rest of an oversized part: never
+		// called, so the reading stops at the limit.
+		data, err := io.ReadAll(io.LimitReader(part, sqlserver.MaxPlanBytes+1))
+		if err != nil {
+			uploadReadError(w, err)
+			return
+		}
+		if len(data) > sqlserver.MaxPlanBytes {
+			http.Error(w, name+": file over the 64 MiB limit, refused", http.StatusRequestEntityTooLarge)
+			return
+		}
+		total += int64(len(data))
+		ext := path.Ext(name)
+		if strings.EqualFold(ext, ".sql") {
+			key := strings.ToLower(strings.TrimSuffix(name, ext))
+			if _, dup := companions[key]; dup {
+				http.Error(w, name+": two companion files with the same name", http.StatusBadRequest)
+				return
+			}
+			companions[key] = data
+			compNames = append(compNames, name)
+		} else {
+			plans = append(plans, &uploadFile{name: name, data: data})
+		}
+	}
+	if len(plans) == 0 {
+		http.Error(w, "no plan file in the upload", http.StatusBadRequest)
+		return
+	}
+	used := map[string]bool{}
+	for _, p := range plans {
+		key := strings.ToLower(strings.TrimSuffix(p.name, path.Ext(p.name)))
+		if c, ok := companions[key]; ok {
+			p.companion = c
+			used[key] = true
+		}
+	}
+	for _, n := range compNames {
+		if key := strings.ToLower(strings.TrimSuffix(n, path.Ext(n))); !used[key] {
+			http.Error(w, n+": no plan file of the same name in the upload", http.StatusBadRequest)
+			return
+		}
+	}
+
+	// The whole request against the cap, before adding any of it.
+	s.reg.mu.Lock()
+	err = s.reg.fitsLocked(total, "")
+	s.reg.mu.Unlock()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		return
+	}
+	var added []*Entry
+	for _, p := range plans {
+		e, err := s.reg.AddUpload(p.name, p.data, p.companion)
+		if err != nil {
+			// Another upload took the room meanwhile: undo this request.
+			for _, a := range added {
+				s.reg.Remove(a.ID)
+			}
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+			return
+		}
+		added = append(added, e)
+	}
+	writeJSON(w, http.StatusOK, items(added))
+}
+
+// uploadReadError answers a failure to read the body: 413 when the body
+// limit was hit, 400 otherwise.
+func uploadReadError(w http.ResponseWriter, err error) {
+	var mbe *http.MaxBytesError
+	if errors.As(err, &mbe) {
+		http.Error(w, "upload too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	http.Error(w, "upload: "+err.Error(), http.StatusBadRequest)
+}
+
+// events streams a server-sent event "plans" after every change to the
+// plan list, for the page to fetch the list again. The registry's cancel
+// does not close the channel, so the loop ends on the request context.
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	ch, cancel := s.reg.Subscribe()
+	defer cancel()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	io.WriteString(w, ": open\n\n")
+	fl.Flush()
+	keepAlive := time.NewTicker(30 * time.Second)
+	defer keepAlive.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ch:
+			if _, err := io.WriteString(w, "event: plans\ndata: {}\n\n"); err != nil {
+				return
+			}
+			fl.Flush()
+		case <-keepAlive.C:
+			if _, err := io.WriteString(w, ": keep-alive\n\n"); err != nil {
+				return
+			}
+			fl.Flush()
+		}
+	}
+}

@@ -1,19 +1,23 @@
 // Command sql-plan-analyzer reads SQL Server execution plans and shows where
 // the time went: as text or JSON on standard output (-format), or in a local
-// browser page (server mode, built in a later task).
+// browser page served on 127.0.0.1 (server mode, the default).
 package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/server"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/textout"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 )
@@ -75,9 +79,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	switch *format {
 	case "":
-		_, _, _ = port, noBrowser, watch
-		fmt.Fprintln(stderr, "server not built yet: use -format text or -format json")
-		return exitError
+		return serve(fs.Args(), eng, *port, *noBrowser, *watch, stdout, stderr)
 	case "text", "json":
 	default:
 		fmt.Fprintf(stderr, "-format %q: want text or json\n", *format)
@@ -115,6 +117,67 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return status
+}
+
+// serve loads the files and folders of args, listens on 127.0.0.1:port,
+// prints the URL and opens it unless noBrowser, then serves until
+// interrupted. A file or folder that cannot be read is reported and
+// skipped: the page still opens with the others.
+func serve(args []string, eng plan.Engine, port int, noBrowser, watch bool, stdout, stderr io.Writer) int {
+	if port < 0 || port > 65535 {
+		fmt.Fprintf(stderr, "-port %d: want 0 to 65535\n", port)
+		return exitUnsupported
+	}
+	if watch {
+		fmt.Fprintln(stderr, "-watch is not built yet: folders are read once")
+	}
+	reg := server.NewRegistry(eng)
+	for _, a := range args {
+		st, err := os.Stat(a)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			continue
+		}
+		if st.IsDir() {
+			_, err = reg.AddFolder(a)
+		} else {
+			_, err = reg.AddFile(a)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+		}
+	}
+	for _, e := range reg.List() {
+		switch {
+		case e.Err != "":
+			fmt.Fprintf(stderr, "%s: %s\n", e.Name, e.Err)
+		case e.NotLoaded:
+			fmt.Fprintf(stderr, "%s: not loaded, the plans held would exceed %d MiB\n", e.Name, server.MaxHeldBytes>>20)
+		}
+	}
+	srv, err := server.New(reg, server.LoadSettings(stderr))
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	url, err := srv.Listen(port)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	fmt.Fprintln(stdout, url)
+	if !noBrowser {
+		if name, err := server.OpenBrowser(url); err != nil {
+			fmt.Fprintf(stderr, "browser not opened (%s: %v): open the URL above\n", name, err)
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := srv.Serve(ctx); err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	return 0
 }
 
 // planExtensions are the extensions of the files read from a folder.
