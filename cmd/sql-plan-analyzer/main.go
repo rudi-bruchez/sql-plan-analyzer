@@ -120,26 +120,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return status
 }
 
-// serve loads the files and folders of args, listens on 127.0.0.1:port,
-// prints the URL and opens it unless noBrowser, then serves until
-// interrupted. A file or folder that cannot be read is reported and
-// skipped: the page still opens with the others.
-func serve(args []string, eng plan.Engine, port int, noBrowser, watch bool, stdout, stderr io.Writer) int {
-	if port < 0 || port > 65535 {
-		fmt.Fprintf(stderr, "-port %d: want 0 to 65535\n", port)
-		return exitUnsupported
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	reg := server.NewRegistry(eng)
+// addArgs adds the files and folders of args to reg, and watches the
+// folders when watch is set until ctx ends. It reports whether a folder is
+// watched.
+func addArgs(ctx context.Context, reg *server.Registry, args []string, watch bool, stderr io.Writer) bool {
 	watching := false
 	for _, a := range args {
+		// A path that cannot be read stays in the list with its error
+		// (AddFile records it), and is reported with the others below.
 		st, err := os.Stat(a)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			continue
-		}
-		if st.IsDir() {
+		if err == nil && st.IsDir() {
 			_, err = reg.AddFolder(a)
 			if watch && err == nil {
 				go server.NewWatcher(reg, a).Run(ctx, 2*time.Second)
@@ -152,6 +142,22 @@ func serve(args []string, eng plan.Engine, port int, noBrowser, watch bool, stdo
 			fmt.Fprintln(stderr, err)
 		}
 	}
+	return watching
+}
+
+// serve loads the files and folders of args, listens on 127.0.0.1:port,
+// prints the URL and opens it unless noBrowser, then serves until
+// interrupted. A file that cannot be read is reported and listed with its
+// error: the page still opens with the others.
+func serve(args []string, eng plan.Engine, port int, noBrowser, watch bool, stdout, stderr io.Writer) int {
+	if port < 0 || port > 65535 {
+		fmt.Fprintf(stderr, "-port %d: want 0 to 65535\n", port)
+		return exitUnsupported
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	reg := server.NewRegistry(eng)
+	watching := addArgs(ctx, reg, args, watch, stderr)
 	if watch && !watching {
 		fmt.Fprintln(stderr, "-watch: no folder given, nothing to watch")
 	}
