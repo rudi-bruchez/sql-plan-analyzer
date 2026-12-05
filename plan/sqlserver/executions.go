@@ -47,9 +47,13 @@ func computeRows(st *plan.Statement) {
 		// actual over estimated. Comparing totals would report 16x on
 		// nl_spool_dop16 node 5, whose single estimated execution is
 		// replicated on each thread by the lazy spool. The execution count
-		// error (Executions against EstExecutions) is kept apart.
-		if perExec != 0 && n.EstRows != 0 {
-			f := perExec / n.EstRows
+		// error (Executions against EstExecutions) is kept apart. Actual
+		// rows per execution are floored at 1 row, as SQL Server never
+		// estimates below 1: an executed operator that returned 0 rows
+		// against an estimate of 1,000,000 shows a 1,000,000x overestimate
+		// instead of no factor at all.
+		if n.EstRows != 0 {
+			f := max(perExec, 1) / n.EstRows
 			n.ErrorFactor = &f
 		}
 	}
@@ -57,6 +61,9 @@ func computeRows(st *plan.Statement) {
 
 // logicalExecutions returns how many times n ran as a whole, the unit
 // EstimateRows is per (extract.py logical_executions).
+//
+// A serial statement whose node has no thread 0 (never seen in testdata)
+// falls through to the maximum over its threads.
 func logicalExecutions(n *plan.Node, serial bool) float64 {
 	if serial {
 		for _, t := range n.Threads {

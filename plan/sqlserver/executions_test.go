@@ -60,6 +60,17 @@ func TestExecutionsByPosition(t *testing.T) {
 		{"lab/panel2/nl_two_rows.sqlplan", 6, 2},
 		{"lab/panel2/nl_par_inner.sqlplan", 5, 3},
 		{"corpus/batch_hash_table_build.sqlplan", 8, 1},
+		// Shared side of the rule. nl_par_inner node 2 is the outer input
+		// (index 0) of Nested Loops node 1, under Gather Streams node 0: its
+		// threads 1 to 8 report ActualExecutions 1 each, thread 0 reports 0,
+		// and its rows add up to 1000 against EstimateRows 1000, one scan
+		// shared by 8 threads: the maximum, 1 (the sum would be 8).
+		{"lab/panel2/nl_par_inner.sqlplan", 2, 1},
+		// adaptive_par_hash node 7 is input 0 of Hash Match node 6, itself
+		// input 0 (not the third input) of Adaptive Join node 4: threads 1
+		// to 4 report ActualExecutions 1 each, thread 0 reports 0, one
+		// shared scan: the maximum, 1 (the sum would be 4).
+		{"lab/panel2/adaptive_par_hash.sqlplan", 7, 1},
 	}
 	for _, c := range cases {
 		n := execNode(t, c.rel, c.id)
@@ -95,7 +106,8 @@ func TestNoFalseErrorOnExactEstimate(t *testing.T) {
 }
 
 // TestNotExecuted: corpus adaptive_join node 4 (Table Scan) reports 0
-// executions on its only thread.
+// executions on its only thread, so it has no rows per execution and no
+// factor; an executed operator with 0 rows keeps a factor.
 func TestNotExecuted(t *testing.T) {
 	n := execNode(t, "corpus/adaptive_join.sqlplan", 4)
 	if len(n.Threads) == 0 {
@@ -114,6 +126,21 @@ func TestNotExecuted(t *testing.T) {
 	}
 	if n.ErrorFactor != nil {
 		t.Errorf("node 4: ErrorFactor = %v, want nil", *n.ErrorFactor)
+	}
+
+	// An executed operator that returned 0 rows still gets a factor: actual
+	// rows per execution are floored at 1 before the comparison. Lab
+	// mixed_serial node 4 (Clustered Index Scan, serial) ran once, returned
+	// 0 rows, and was estimated at 2,000,000 rows.
+	z := execNode(t, "lab/panel1/mixed_serial.sqlplan", 4)
+	if z.Executions == nil || *z.Executions != 1 || z.ActualTotalRows == nil || *z.ActualTotalRows != 0 || z.EstRows != 2e6 {
+		t.Fatalf("mixed_serial node 4: Executions %v, rows %v, EstRows %v, want 1, 0, 2e6 (the fixture changed?)", ptrStr(z.Executions), ptrStr(z.ActualTotalRows), z.EstRows)
+	}
+	if z.NotExecuted || z.ActualRowsPerExecution == nil || *z.ActualRowsPerExecution != 0 {
+		t.Errorf("mixed_serial node 4: NotExecuted %v, ActualRowsPerExecution %v, want false, 0", z.NotExecuted, ptrStr(z.ActualRowsPerExecution))
+	}
+	if z.ErrorFactor == nil || math.Abs(*z.ErrorFactor-1.0/2e6) > 1e-12 {
+		t.Errorf("mixed_serial node 4: ErrorFactor = %v, want 1/2e6 (a 2,000,000x overestimate)", ptrStr(z.ErrorFactor))
 	}
 }
 
