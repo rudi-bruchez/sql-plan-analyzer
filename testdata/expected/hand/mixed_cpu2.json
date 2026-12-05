@@ -1,0 +1,36 @@
+{
+  "plan": "lab/panel1/mixed_cpu2.sqlplan",
+  "statementId": 1,
+  "nodes": {
+    "0": {
+      "selfElapsedMs": 0,
+      "selfCpuMs": 0,
+      "why": "Serial plan, thread 0 only. Batch Compute Scalar: self is its own value, elapsed 0, CPU 0."
+    },
+    "1": {
+      "selfElapsedMs": 7,
+      "selfCpuMs": 7,
+      "why": "Batch Hash Match: self is its own value, elapsed 7, CPU 7."
+    },
+    "2": {
+      "selfElapsedMs": 103,
+      "selfCpuMs": 103,
+      "why": "Row mode Nested Loops, own 639 elapsed and 639 CPU. Children: node 4, a batch Compute Scalar whose contiguous batch zone is node 4 (2) plus the batch scan node 5 (287), contributing 289; node 6, a row mode seek, contributing its own 247. 639-289-247=103 for elapsed and for CPU."
+    },
+    "4": {
+      "selfElapsedMs": 2,
+      "selfCpuMs": 2,
+      "why": "Batch Compute Scalar: own value, 2 and 2."
+    },
+    "5": {
+      "selfElapsedMs": 287,
+      "selfCpuMs": 287,
+      "why": "Batch Clustered Index Scan: own value, 287 and 287."
+    },
+    "6": {
+      "selfElapsedMs": 247,
+      "selfCpuMs": 247,
+      "why": "Row mode Clustered Index Seek, a leaf: own value, 247 and 247."
+    }
+  }
+}

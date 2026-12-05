@@ -1,0 +1,11 @@
+{
+  "plan": "lab/panel1/row_par.sqlplan",
+  "statementId": 1,
+  "nodes": {
+    "10": {
+      "selfElapsedMs": 237,
+      "selfCpuMs": 327,
+      "why": "Row mode Hash Match above the Repartition Streams node 11 (exchange child: its consumer side value, capped at node 10's own value). Elapsed per thread, node 10 minus node 11: t1 464-432=32, t2 464-227=237, t3 464-432=32, t4 464-430=34, thread 0 excluded; maximum 237 (t2). CPU per thread: t1 41-10=31, t2 296-66=230, t3 42-10=32, t4 44-10=34, t0 0; sum 327."
+    }
+  }
+}

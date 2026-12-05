@@ -1,0 +1,11 @@
+{
+  "plan": "corpus/batch mode.sqlplan",
+  "statementId": 1,
+  "nodes": {
+    "0": {
+      "selfElapsedMs": null,
+      "selfCpuMs": 977,
+      "why": "Node 0 is the root Gather Streams, an exchange: no self elapsed, self CPU is the sum of its consumer side CPU over threads, here thread 0 alone with 977 ms."
+    }
+  }
+}

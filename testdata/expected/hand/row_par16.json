@@ -1,0 +1,11 @@
+{
+  "plan": "lab/panel1/row_par16.sqlplan",
+  "statementId": 1,
+  "nodes": {
+    "10": {
+      "selfElapsedMs": 199,
+      "selfCpuMs": 318,
+      "why": "Row mode Hash Match whose only child is the Repartition Streams node 11 (an exchange: its consumer side value on each thread, capped at node 10's own value, never the scan below). Elapsed per thread, node 10 minus node 11: t1 564-556=8, t2 564-556=8, t3 564-559=5, t4 564-556=8, t5 564-551=13, t6 564-558=6, t7 564-559=5, t8 564-554=10, t9 564-557=7, t10 564-554=10, t11 564-558=6, t12 563-556=7, t13 564-559=5, t14 564-365=199, t15 564-545=19, t16 563-554=9; thread 0 is 0-0 and excluded; maximum 199 (t14). CPU per thread: t1 10-3=7, t2 10-2=8, t3 6-1=5, t4 11-3=8, t5 16-4=12, t6 7-1=6, t7 6-1=5, t8 13-3=10, t9 9-2=7, t10 12-2=10, t11 7-1=6, t12 10-3=7, t13 8-2=6, t14 538-344=194, t15 24-6=18, t16 13-4=9, t0 0; sum 318."
+    }
+  }
+}
