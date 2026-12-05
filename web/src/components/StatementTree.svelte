@@ -3,7 +3,8 @@
   // (spec 9.3): conditions, cursors and their operations nest under their
   // parent; sorting orders siblings and keeps the tree.
   import { count, ms, num, share } from '../lib/format';
-  import { activeTab, batchSelected, currentStatementIndex, openStatement, summary } from '../lib/stores';
+  import { openTextWindow } from '../lib/api';
+  import { activeTab, batchSelected, currentPlanId, currentStatementIndex, openStatement, summary } from '../lib/stores';
   import type { StatementSummary } from '../lib/types';
 
   type Key =
@@ -186,8 +187,21 @@
                   {:else}
                     <span class="fold-space"></span>
                   {/if}
+                  <button
+                    type="button"
+                    class="textwin"
+                    title="Open the query text in its own window, this statement highlighted (spec 9.8)"
+                    onclick={async (e) => {
+                      e.stopPropagation();
+                      const id = $currentPlanId;
+                      if (id === null) return;
+                      openTextWindow(id);
+                      await openStatement(r.s.index);
+                    }}>text</button
+                  >
                   <span class="kind">{r.s.kind}</span>
                   {cell(r.s, i)}
+
                 </td>
               {:else}
                 <td class:numeric={c.numeric} class:na={cell(r.s, i) === 'n/a'}>{cell(r.s, i)}</td>
@@ -218,6 +232,17 @@
     text-align: left;
     white-space: nowrap;
     padding: 0;
+  }
+  .textwin {
+    margin-right: 0.3rem;
+    font-size: 0.7rem;
+    padding: 0 0.3rem;
+    visibility: hidden;
+  }
+  tr:hover .textwin,
+  tr.selected .textwin,
+  .textwin:focus-visible {
+    visibility: visible;
   }
   th button {
     background: none;

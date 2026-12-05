@@ -103,8 +103,9 @@ func TestPlanSummaryTextSpans(t *testing.T) {
 			t.Errorf("statement %d: located, planText should be empty", i)
 		}
 	}
-	if located < 2 {
-		t.Errorf("%d statements located in the companion text, want at least 2", located)
+	// Statements 2 and 3; statement 1 is auto-parameterized, never matched.
+	if located != 2 {
+		t.Errorf("%d statements located in the companion text, want 2", located)
 	}
 	if ps.Statements[0].QueryHash != c.Plan.Statements[0].QueryHash {
 		t.Errorf("queryHash %q, want %q", ps.Statements[0].QueryHash, c.Plan.Statements[0].QueryHash)

@@ -6,17 +6,28 @@
   import BatchText from '../components/BatchText.svelte';
   import { apiText, download, openTextWindow } from '../lib/api';
   import { copyText } from '../lib/grid';
-  import { currentPlanId, currentStatementIndex, errorMessage, message, openStatement, summary } from '../lib/stores';
+  import {
+    currentPlanId,
+    currentStatementIndex,
+    errorMessage,
+    message,
+    openStatement,
+    planVersion,
+    summary,
+  } from '../lib/stores';
 
   let text = $state<string | null>(null);
   let copied = $state('');
   let request = 0;
+  let fetchedFor = '';
 
-  // Fetched again for another plan, and when the summary is reloaded (a
-  // changed file or companion).
+  // Fetched again for another plan, or after its file was reloaded; not
+  // when the same plan is opened again.
   $effect(() => {
     const id = $currentPlanId;
-    void $summary;
+    const key = `${id}:${$planVersion}`;
+    if (key === fetchedFor) return;
+    fetchedFor = key;
     const req = ++request;
     text = null;
     if (id === null) return;

@@ -59,11 +59,8 @@ export function foldXml(text: string): Line[] {
     if (tag.startsWith('</')) {
       const start = open.pop();
       push(tag);
-      if (start !== undefined) {
-        lines[start].end = lines.length - 1;
-        lines[lines.length - 1].depth = lines[start].depth;
-        lines[lines.length - 1].parent = lines[start].parent;
-      }
+      // push() after the pop already gives the end tag the start tag's depth and parent.
+      if (start !== undefined) lines[start].end = lines.length - 1;
     } else if (tag.startsWith('<!') || tag.startsWith('<?') || tag.endsWith('/>')) {
       push(tag);
     } else {
@@ -83,8 +80,10 @@ function tagName(t: string): string {
 
 /**
  * The value of an attribute of a tag, or null. Values are read in order,
- * each quoted value consumed whole, so that an attribute written inside
- * another one's value (a StatementText that holds NodeId="1") is not found.
+ * each quoted value consumed whole. In XML a value quoted with ' may hold a
+ * literal " (and the reverse), so text like NodeId="1" can sit inside
+ * another attribute's value; reading values in order does not take it for
+ * the attribute itself, where a search of the tag text would.
  */
 export function attribute(t: string, name: string): string | null {
   const re = /\s([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;

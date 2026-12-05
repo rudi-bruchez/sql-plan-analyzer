@@ -108,7 +108,7 @@ export const PARAMETER_COLUMNS: GridColumn<ParameterRow>[] = [
 export const ESTIMATED_PARAMETER_COLUMNS = ['name', 'type', 'compiled'];
 
 export interface ExpressionRow {
-  /** The expression's name: an Expr link selects the row by it. */
+  /** The position in Go's list: names are not unique (a name defined by two operators has two rows). */
   key: string;
   nodeId: number;
   name: string;
@@ -118,8 +118,8 @@ export interface ExpressionRow {
 }
 
 export function expressionRows(st: Statement): ExpressionRow[] {
-  return st.tabs.expressions.map((e) => ({
-    key: e.name,
+  return st.tabs.expressions.map((e, i) => ({
+    key: String(i),
     nodeId: e.nodeId,
     name: e.name,
     text: e.text,

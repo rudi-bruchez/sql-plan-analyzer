@@ -6,7 +6,7 @@
   // large plan stays responsive.
   import { tick, untrack } from 'svelte';
   import { apiText } from '../lib/api';
-  import { currentPlanId, errorMessage, message, selectedNodeId, statement, summary } from '../lib/stores';
+  import { currentPlanId, errorMessage, message, planVersion, selectedNodeId, statement } from '../lib/stores';
   import { findNode, foldXml, visibleLines, type Line } from '../lib/xmlFold';
 
   const ROW = 18;
@@ -19,14 +19,24 @@
   let scroller: HTMLDivElement | undefined = $state();
   let scrollTop = $state(0);
   let height = $state(300);
+  let failed = $state('');
   let request = 0;
+  let fetchedFor = '';
 
+  // Fetched again for another plan, or after its file was reloaded; the
+  // same plan opened again keeps its lines and folds.
   $effect(() => {
     const id = $currentPlanId;
-    void $summary;
+    const key = `${id}:${$planVersion}`;
+    if (key === fetchedFor) return;
+    fetchedFor = key;
     const req = ++request;
     lines = [];
     folded = new Set();
+    failed = '';
+    // The view is drawn anew from the top: a scroll position kept from the
+    // previous plan would draw no line at all.
+    scrollTop = 0;
     if (id === null) return;
     loading = true;
     apiText(`/api/v1/plans/${encodeURIComponent(id)}/raw?as=text`)
@@ -38,7 +48,8 @@
       .catch((e) => {
         if (req !== request) return;
         loading = false;
-        errorMessage.set(message(e));
+        failed = message(e);
+        errorMessage.set(failed);
       });
   });
 
@@ -127,6 +138,8 @@
   </div>
   {#if loading}
     <div class="note">Loading the plan.</div>
+  {:else if failed}
+    <div class="note">The plan's XML could not be loaded: {failed}</div>
   {:else if lines.length === 0}
     <div class="note">No plan selected.</div>
   {:else}

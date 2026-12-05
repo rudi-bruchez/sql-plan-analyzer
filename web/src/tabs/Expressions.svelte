@@ -9,12 +9,20 @@
 
   const st = $derived($statement?.statement ?? null);
   const rows = $derived(st ? expressionRows(st) : []);
-  // The row asked for, while it is in this statement.
-  const selectedKey = $derived(
-    $selectedExpression !== null && rows.some((r) => r.key === $selectedExpression) ? $selectedExpression : null,
-  );
+  // The row asked for, while it is in this statement. A name can have
+  // several rows (one per defining operator): the row clicked keeps the
+  // selection, an Expr link selects the first row of its name.
+  let clicked = $state<ExpressionRow | null>(null);
+  const selectedKey = $derived.by(() => {
+    if ($selectedExpression === null) return null;
+    if (clicked && clicked.name === $selectedExpression && rows.some((r) => r.key === clicked!.key && r.name === clicked!.name)) {
+      return clicked.key;
+    }
+    return rows.find((r) => r.name === $selectedExpression)?.key ?? null;
+  });
 
   function select(r: ExpressionRow) {
+    clicked = r;
     selectedExpression.set(r.name);
     selectedNodeId.set(r.nodeId);
   }

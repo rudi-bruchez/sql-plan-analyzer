@@ -31,26 +31,27 @@ export function textPieces(text: string, spans: Span[]): Piece[] {
   for (const s of located) {
     cuts.push({ at: s.textStart, statement: s.index }, { at: s.textEnd, statement: null });
   }
+  // Stable: at a shared position, the cut pushed last (the next statement's
+  // start after the previous one's end) wins. Tokens come in order, so one
+  // index moving forward over the cuts keeps this linear.
   cuts.sort((a, b) => a.at - b.at);
-  const statementAt = (pos: number): number | null => {
-    let st: number | null = null;
-    for (const c of cuts) {
-      if (c.at > pos) break;
-      st = c.statement;
-    }
-    return st;
-  };
   const out: Piece[] = [];
+  let ci = 0;
   let pos = 0;
   for (const t of tokenize(text)) {
     const end = pos + t.text.length;
     let from = pos;
-    for (const c of cuts) {
-      if (c.at <= from || c.at >= end) continue;
-      out.push({ kind: t.kind, text: text.slice(from, c.at), statement: statementAt(from) });
-      from = c.at;
+    while (ci + 1 < cuts.length && cuts[ci + 1].at <= from) ci++;
+    while (ci + 1 < cuts.length && cuts[ci + 1].at < end) {
+      const at = cuts[ci + 1].at;
+      if (at > from) {
+        out.push({ kind: t.kind, text: text.slice(from, at), statement: cuts[ci].statement });
+        from = at;
+      }
+      ci++;
+      while (ci + 1 < cuts.length && cuts[ci + 1].at <= from) ci++;
     }
-    out.push({ kind: t.kind, text: text.slice(from, end), statement: statementAt(from) });
+    out.push({ kind: t.kind, text: text.slice(from, end), statement: cuts[ci].statement });
     pos = end;
   }
   return out;

@@ -50,4 +50,15 @@ describe('findNode', () => {
     expect(lines[second].text).toContain('PhysicalOp="Second"');
     expect(findNode(lines, 3, 1)).toBe(-1);
   });
+
+  it('reads NodeId as an attribute, not as text inside another value', () => {
+    // Well-formed XML: a value quoted with ' holds a literal NodeId="1".
+    const xml =
+      '<ShowPlanXML><StmtSimple StatementId="1"><QueryPlan>' +
+      '<RelOp Note=\'copied from NodeId="1"\' NodeId="0" PhysicalOp="Sort"><RelOp NodeId="1" PhysicalOp="Scan"/></RelOp>' +
+      '</QueryPlan></StmtSimple></ShowPlanXML>';
+    const lines = foldXml(xml);
+    expect(lines[findNode(lines, 1, 1)].text).toContain('PhysicalOp="Scan"');
+    expect(lines[findNode(lines, 1, 0)].text).toContain('PhysicalOp="Sort"');
+  });
 });

@@ -10,6 +10,12 @@ import type { PlanItem, PlanSummary, StatementResponse } from './types';
 export const plans = writable<PlanItem[]>([]);
 /** The plan whose statements are shown, or null. */
 export const currentPlanId = writable<string | null>(null);
+/**
+ * Counts the reloads of changed plan files: with the plan id, it tells the
+ * Text and XML tabs when the text they hold is stale, so that reopening the
+ * same plan does not fetch it again (nor reset the XML folds).
+ */
+export const planVersion = writable<number>(0);
 /** The statements of the current plan (GET /api/v1/plans/{id}). */
 export const summary = writable<PlanSummary | null>(null);
 /** The selected statement's index, or null. */
@@ -164,6 +170,7 @@ export async function openPlan(item: PlanItem): Promise<void> {
   try {
     if (item.changed) {
       await api<PlanItem>(`/api/v1/plans/${encodeURIComponent(item.id)}/reload`, { method: 'POST' });
+      planVersion.update((v) => v + 1);
       if (req !== planRequest) return;
       await refreshPlans();
     }
