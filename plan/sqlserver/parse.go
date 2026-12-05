@@ -258,6 +258,12 @@ func (b *builder) queryPlan(st *plan.Statement, qp *elem) {
 		return
 	}
 	b.qps[st] = qp
+	// The QueryPlan attributes are kept as statement attributes, named
+	// QueryPlan.<attribute> as a nested element's are on a node. The
+	// analysis rules read NonParallelPlanReason from them (spec 10).
+	for _, a := range qp.attrs {
+		st.Attributes = append(st.Attributes, plan.Attribute{Name: "QueryPlan." + a.Name.Local, Value: a.Value, Group: groupOther})
+	}
 	st.DOP = int(qp.num("DegreeOfParallelism"))
 	if qts := qp.child("QueryTimeStats"); qts != nil {
 		st.ElapsedMs = qts.numPtr("ElapsedTime")
