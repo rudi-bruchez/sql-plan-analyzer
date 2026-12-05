@@ -18,7 +18,7 @@
 
 <div class="tab">
   <div class="instances" aria-label="Table instances">
-    {#each instances as inst (inst.name)}
+    {#each instances as inst, i (i)}
       <button
         type="button"
         class="instance"

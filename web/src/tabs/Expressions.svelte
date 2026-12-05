@@ -5,7 +5,8 @@
   // link of the properties panel opens this tab on its expression.
   import TabGrid from '../components/TabGrid.svelte';
   import { EXPRESSION_COLUMNS, expressionRows, type ExpressionRow } from '../lib/tabRows';
-  import { selectedExpression, selectedNodeId, statement } from '../lib/stores';
+  import { untrack } from 'svelte';
+  import { currentPlanId, currentStatementIndex, selectedExpression, selectedNodeId, statement } from '../lib/stores';
 
   const st = $derived($statement?.statement ?? null);
   const rows = $derived(st ? expressionRows(st) : []);
@@ -13,6 +14,12 @@
   // several rows (one per defining operator): the row clicked keeps the
   // selection, an Expr link selects the first row of its name.
   let clicked = $state<ExpressionRow | null>(null);
+  // Row keys are positions: a row clicked in one statement means nothing in another.
+  $effect(() => {
+    void $currentPlanId;
+    void $currentStatementIndex;
+    untrack(() => (clicked = null));
+  });
   const selectedKey = $derived.by(() => {
     if ($selectedExpression === null) return null;
     if (clicked && clicked.name === $selectedExpression && rows.some((r) => r.key === clicked!.key && r.name === clicked!.name)) {

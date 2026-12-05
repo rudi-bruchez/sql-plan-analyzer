@@ -196,7 +196,7 @@
     <button type="button" onclick={copyGrid} title="Copy the whole grid, with its header, as tab-separated text">Copy grid</button>
     {#if copied}<span class="copied" role="status">{copied}</span>{/if}
   </div>
-  {#each problems as p (p)}
+  {#each problems as p, i (i)}
     <div class="hint" role="status">Filter {p}.</div>
   {/each}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
