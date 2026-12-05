@@ -42,6 +42,8 @@ export interface Statement {
 
   nodes: Node[];
   unattributedCpuMs: number | null;
+  /** The unattributed CPU over CpuTime; null on another share basis. */
+  unattributedCpuShare: number | null;
   countersInconsistent: boolean;
   arithmeticWarning: boolean;
   shareBasis: string;
@@ -85,6 +87,8 @@ export interface Node {
   selfCpuMs: number | null;
   exchangeRawElapsedMs: number | null;
   unexplainedExchangeWaitMs: number | null;
+  /** The wait is above 10 % of the statement elapsed: Top Operations lists it (Go decides). */
+  exchangeWaitListed: boolean;
 
   estRebinds: number;
   estRewinds: number;

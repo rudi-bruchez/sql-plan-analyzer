@@ -56,6 +56,7 @@ func computeCosts(st *plan.Statement) {
 		}
 	}
 	st.ShareBasis = ""
+	st.UnattributedCPUShare = nil
 	for _, n := range st.Nodes {
 		n.OwnCost, n.CPUShare, n.IOShare, n.CombinedShare = nil, nil, nil, nil
 		n.SegmentCPUMs, n.SegmentElapsedMs, n.SegmentRows, n.SegmentDataBytes, n.DataBytes = nil, nil, nil, nil, nil
@@ -198,6 +199,11 @@ func computeShares(st *plan.Statement) {
 			}
 			n.CombinedShare = ptr(s / float64(len(shares)))
 		}
+	}
+	// The unattributed CPU row takes the rest of the CPU column, on the
+	// CpuTime basis only: on the sum of self CPU there is no rest.
+	if st.ShareBasis == shareBasisCPUTime && cpuDen > 0 && st.UnattributedCPUMs != nil && *st.UnattributedCPUMs >= 0 {
+		st.UnattributedCPUShare = ptr(*st.UnattributedCPUMs / cpuDen)
 	}
 }
 

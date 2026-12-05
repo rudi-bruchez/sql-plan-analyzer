@@ -257,3 +257,21 @@ func TestSegmentCPUAdditive(t *testing.T) {
 	}
 	t.Logf("%d nodes checked", checked)
 }
+
+// TestUnattributedCPUShare: the unattributed CPU row takes the rest of the
+// CPU share column (spec 8.1.5): row_par16, 667 of 2,084 ms.
+func TestUnattributedCPUShare(t *testing.T) {
+	st := statementByID(t, "lab/panel1/row_par16.sqlplan", 1)
+	if st.UnattributedCPUShare == nil || math.Abs(*st.UnattributedCPUShare-667.0/2084) > 0.001 {
+		t.Fatalf("UnattributedCPUShare = %s, want 0.320 (667 / 2,084)", show(st.UnattributedCPUShare))
+	}
+	sum := *st.UnattributedCPUShare
+	for _, n := range st.Nodes {
+		if n.CPUShare != nil {
+			sum += *n.CPUShare
+		}
+	}
+	if math.Abs(sum-1) > 0.01 {
+		t.Errorf("CPU shares with the unattributed row sum to %v, want 1", sum)
+	}
+}

@@ -411,3 +411,30 @@ func TestRuleIsolation(t *testing.T) {
 		}
 	})
 }
+
+// TestExchangeWaitListed: an exchange wait is listed as its own Top
+// Operations row when it exceeds 10 % of the statement elapsed (spec 8.1.2).
+func TestExchangeWaitListed(t *testing.T) {
+	cases := []struct {
+		rel  string
+		want []int
+	}{
+		// row_par16: 574 ms; node 11 waits 503 ms, node 0 4 ms, node 6 1 ms.
+		{"lab/panel1/row_par16.sqlplan", []int{11}},
+		// serial_above_overshoot2: 12,131 ms; nodes 6 (8,830), 4 (1,926) and
+		// 11 (1,638) are above 1,213.1 ms, node 16 (554) is not.
+		{"lab/panel2/serial_above_overshoot2.sqlplan", []int{4, 6, 11}},
+	}
+	for _, c := range cases {
+		st := statementByID(t, c.rel, 1)
+		var got []int
+		for _, n := range st.Nodes {
+			if n.ExchangeWaitListed {
+				got = append(got, n.ID)
+			}
+		}
+		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("%s: listed exchange waits %v, want %v", c.rel, got, c.want)
+		}
+	}
+}

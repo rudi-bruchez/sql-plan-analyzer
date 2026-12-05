@@ -4,6 +4,8 @@
   // (default) or side by side; panels are resizable and collapsible, and
   // the arrangement and sizes are saved in the server's settings (9.2).
   import Diagram from './Diagram.svelte';
+  import PlanTree from '../tabs/PlanTree.svelte';
+  import TopOperations from '../tabs/TopOperations.svelte';
   import { dragSize } from '../lib/resize';
   import { selectedNodeId, setSetting, settings, statement } from '../lib/stores';
 
@@ -106,13 +108,19 @@
       {#if !collapsed.tabs}
         {#each TABS as t (t)}
           <button type="button" role="tab" class="tab" class:active={t === tab} aria-selected={t === tab} onclick={() => (tab = t)}>
-            {t}
+            {t === 'Top Ops' && st && st.type !== 'actual' ? 'Top Ops (estimated)' : t}
           </button>
         {/each}
       {/if}
     </div>
     {#if !collapsed.tabs}
-      <div class="body placeholder">{tab}</div>
+      {#if tab === 'Top Ops'}
+        <div class="body"><TopOperations /></div>
+      {:else if tab === 'Plan Tree'}
+        <div class="body"><PlanTree /></div>
+      {:else}
+        <div class="body placeholder">{tab}</div>
+      {/if}
     {/if}
   </section>
 </div>

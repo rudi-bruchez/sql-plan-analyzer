@@ -139,6 +139,11 @@ func sumValues(per map[int]float64) *float64 {
 	return &s
 }
 
+// unexplainedWaitShare is the share of the statement elapsed above which an
+// exchange wait not explained by its branch is listed as its own row of Top
+// Operations and of the text output (spec 8.1.2).
+const unexplainedWaitShare = 0.10
+
 func maxValue(per map[int]float64) (float64, bool) {
 	var m float64
 	first := true
@@ -158,6 +163,7 @@ func computeSelfTimes(st *plan.Statement) {
 	st.UnattributedCPUMs, st.CountersInconsistent, st.ArithmeticWarning = nil, false, false
 	for _, n := range st.Nodes {
 		n.SelfElapsedMs, n.SelfCPUMs, n.ExchangeRawElapsedMs, n.UnexplainedExchangeWaitMs = nil, nil, nil, nil
+		n.ExchangeWaitListed = false
 	}
 	if st.Type != plan.PlanActual {
 		return
@@ -194,6 +200,7 @@ func computeSelfTimes(st *plan.Statement) {
 				if cm, ok := maxValue(sub); ok && capped-cm > 0 {
 					w := capped - cm
 					n.UnexplainedExchangeWaitMs = &w
+					n.ExchangeWaitListed = st.ElapsedMs != nil && *st.ElapsedMs > 0 && w > unexplainedWaitShare**st.ElapsedMs
 				}
 			}
 			n.SelfCPUMs = sumValues(threadValues(n, cpu))

@@ -17,11 +17,6 @@ import (
 // DefaultTop is the number of rows of the top operator sections (spec 11.2).
 const DefaultTop = 15
 
-// unexplainedWaitShare is the share of the statement elapsed from which an
-// exchange wait not explained by its branch is listed as its own row of the
-// top operators (spec 8.1.2).
-const unexplainedWaitShare = 0.10
-
 // segmentFold is the ratio under which a segment is folded into its parent
 // segment: a parent within 10 % of its child says nothing the child does not
 // (spec 9.7, "nearly the same weight"; the value is this tool's own).
@@ -309,12 +304,12 @@ func topOperators(o *out, st *plan.Statement, top int) {
 		}
 		rows = append(rows, row{*n.SelfElapsedMs, operatorRow(st, n)})
 	}
-	if st.ElapsedMs != nil && *st.ElapsedMs > 0 {
-		for _, n := range st.Nodes {
-			if n.UnexplainedExchangeWaitMs != nil && *n.UnexplainedExchangeWaitMs > unexplainedWaitShare**st.ElapsedMs {
-				rows = append(rows, row{*n.UnexplainedExchangeWaitMs,
-					fmt.Sprintf("wait at exchange %d not explained by its branch: %s (measured)", n.ID, ms(*n.UnexplainedExchangeWaitMs))})
-			}
+	// The 10 % threshold of spec 8.1.2 is applied in plan/sqlserver, so the
+	// page and this output list the same rows.
+	for _, n := range st.Nodes {
+		if n.ExchangeWaitListed && n.UnexplainedExchangeWaitMs != nil {
+			rows = append(rows, row{*n.UnexplainedExchangeWaitMs,
+				fmt.Sprintf("wait at exchange %d not explained by its branch: %s (measured)", n.ID, ms(*n.UnexplainedExchangeWaitMs))})
 		}
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].v > rows[j].v })
@@ -336,8 +331,8 @@ func topOperators(o *out, st *plan.Statement, top int) {
 	}
 	if !st.CountersInconsistent && st.UnattributedCPUMs != nil && *st.UnattributedCPUMs >= 0 {
 		line := "CPU not reported by any operator: " + ms(*st.UnattributedCPUMs)
-		if st.ShareBasis == "cpuTime" && st.CPUMs != nil && *st.CPUMs > 0 {
-			line += ", CPU share " + pct(*st.UnattributedCPUMs / *st.CPUMs)
+		if st.UnattributedCPUShare != nil {
+			line += ", CPU share " + pct(*st.UnattributedCPUShare)
 		}
 		o.put(line + " (measured)")
 	}

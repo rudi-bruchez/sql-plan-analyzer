@@ -13,6 +13,8 @@
     max: number;
     selected: boolean;
     matched: boolean;
+    /** Inside the segment selected in Top Operations. */
+    insubtree: boolean;
     faded: boolean;
     collapsed: boolean;
     spill: boolean;
@@ -24,7 +26,7 @@
     onhover: (id: number | null, e?: PointerEvent) => void;
   }
 
-  let { node, box, metric, max, selected, matched, faded, collapsed, spill, fullNames, detail, onselect, ontoggle, onhover }: Props =
+  let { node, box, metric, max, selected, matched, insubtree, faded, collapsed, spill, fullNames, detail, onselect, ontoggle, onhover }: Props =
     $props();
 
   // A collapsed subtree shows its cumulative value, as the API gives it.
@@ -44,6 +46,7 @@
   class="node"
   class:selected
   class:matched
+  class:insubtree
   class:faded
   class:exchange={node.exchange}
   transform="translate({box.x} {box.y})"
@@ -125,6 +128,13 @@
   .matched .frame {
     stroke: #e0a800;
     stroke-width: 3;
+  }
+  .insubtree .frame {
+    fill: var(--selected);
+  }
+  .insubtree:not(.selected) .frame {
+    stroke: var(--accent);
+    stroke-width: 2;
   }
   .selected.matched .frame {
     stroke: var(--accent);

@@ -18,6 +18,14 @@ export const currentStatementIndex = writable<number | null>(null);
 export const statement = writable<StatementResponse | null>(null);
 /** The selected operator, or null. */
 export const selectedNodeId = writable<number | null>(null);
+/**
+ * A segment selected in Top Operations (spec 9.7): its root's id, and the
+ * diagram highlights the whole subtree. Selecting another node clears it.
+ */
+export const selectedSubtreeId = writable<number | null>(null);
+selectedNodeId.subscribe((id) => {
+  if (get(selectedSubtreeId) !== null && get(selectedSubtreeId) !== id) selectedSubtreeId.set(null);
+});
 /** Operators pinned for comparison in the properties panel. */
 export const pinnedNodeIds = writable<number[]>([]);
 

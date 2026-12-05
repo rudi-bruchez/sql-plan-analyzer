@@ -63,8 +63,12 @@ type Statement struct {
 	ParameterizedText         string   `json:"parameterizedText"`
 	AutoParameterized         bool     `json:"autoParameterized"`
 
-	Nodes                []*Node        `json:"nodes"`
-	UnattributedCPUMs    *float64       `json:"unattributedCpuMs"`
+	Nodes             []*Node  `json:"nodes"`
+	UnattributedCPUMs *float64 `json:"unattributedCpuMs"`
+	// UnattributedCPUShare is the unattributed CPU over CpuTime, the rest
+	// of the CPU share column (spec 8.1.5); nil when the share basis is not
+	// CpuTime or there is no unattributed CPU row.
+	UnattributedCPUShare *float64       `json:"unattributedCpuShare"`
 	CountersInconsistent bool           `json:"countersInconsistent"`
 	ArithmeticWarning    bool           `json:"arithmeticWarning"`
 	ShareBasis           string         `json:"shareBasis"`
@@ -145,6 +149,10 @@ type Node struct {
 	SelfCPUMs                 *float64 `json:"selfCpuMs"`
 	ExchangeRawElapsedMs      *float64 `json:"exchangeRawElapsedMs"`
 	UnexplainedExchangeWaitMs *float64 `json:"unexplainedExchangeWaitMs"`
+	// ExchangeWaitListed: the unexplained exchange wait exceeds 10 % of the
+	// statement elapsed, so Top Operations lists it as its own row (spec
+	// 8.1.2). The text output and the page both read this flag.
+	ExchangeWaitListed bool `json:"exchangeWaitListed"`
 
 	EstRebinds            float64  `json:"estRebinds"`
 	EstRewinds            float64  `json:"estRewinds"`

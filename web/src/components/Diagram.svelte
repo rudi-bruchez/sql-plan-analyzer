@@ -20,7 +20,18 @@
     metricFor,
     shownWeight,
   } from '../lib/diagram';
-  import { currentPlanId, currentStatementIndex, metric, selectedNodeId, setOrientation, setSetting, settings, statement } from '../lib/stores';
+  import {
+    currentPlanId,
+    currentStatementIndex,
+    metric,
+    selectedNodeId,
+    selectedSubtreeId,
+    setOrientation,
+    setSetting,
+    settings,
+    statement,
+  } from '../lib/stores';
+  import { subtreeIds } from '../lib/topops';
   import type { Box, Node } from '../lib/types';
   import Minimap from './Minimap.svelte';
   import NodeBox from './NodeBox.svelte';
@@ -107,6 +118,9 @@
     return [...byId, ...ids.filter((id) => !byId.includes(id))];
   });
   const foundSet = $derived(new Set(found));
+
+  // A segment selected in Top Operations highlights its whole subtree.
+  const subtree = $derived(st && $selectedSubtreeId !== null ? subtreeIds(st, $selectedSubtreeId) : new Set<number>());
 
   function nextMatch(back = false) {
     if (found.length === 0) return;
@@ -434,6 +448,7 @@
                 max={maxWeight}
                 selected={$selectedNodeId === b.id}
                 matched={foundSet.has(b.id)}
+                insubtree={subtree.has(b.id)}
                 faded={faded.has(b.id)}
                 collapsed={collapsed.has(b.id)}
                 spill={spills.has(b.id)}
