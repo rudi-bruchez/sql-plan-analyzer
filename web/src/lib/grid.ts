@@ -32,7 +32,8 @@ export function sortRows<T>(rows: T[], key: keyof T, dir: Dir): T[] {
     .map((x) => x.r);
 }
 
-const comparison = /^\s*(>=|<=|>|<|=)\s*(-?[\d.,]+)\s*$/;
+// The number must hold a digit: ">," is not ">0".
+const comparison = /^\s*(>=|<=|>|<|=)\s*(-?[\d.,]*\d[\d.,]*)\s*$/;
 const startsWithComparison = /^\s*(>=|<=|>|<|=)/;
 
 /**

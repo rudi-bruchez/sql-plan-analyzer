@@ -465,7 +465,21 @@ export const OPERATOR_COLUMNS: Column[] = [
   { key: 'marks', label: 'Marks', format: 'text', title: 'Spill and warning marks' },
 ];
 
-/** Every column of Segments mode. */
+/**
+ * The Segments mode columns for a plan type: segment rows are actual rows
+ * on a plan that has them, estimated rows on an estimated plan (Go decides
+ * which), and the header says which.
+ */
+export function segmentColumns(type: Statement['type']): Column[] {
+  if (type !== 'estimated') return SEGMENT_COLUMNS;
+  return SEGMENT_COLUMNS.map((c) =>
+    c.key === 'segmentRows'
+      ? { ...c, label: 'Est. rows', estimate: true, title: 'Estimated rows of the operator and everything below it' }
+      : c,
+  );
+}
+
+/** Every column of Segments mode (a plan with actual rows). */
 export const SEGMENT_COLUMNS: Column[] = [
   { key: 'nodeId', label: 'Node', format: 'id' },
   { key: 'operator', label: 'Segment root', format: 'text' },
@@ -477,8 +491,13 @@ export const SEGMENT_COLUMNS: Column[] = [
   { key: 'segmentIoShare', label: 'Actual % I/O', format: 'share' },
   { key: 'segmentCombinedShare', label: 'Actual % CPU and I/O', format: 'share' },
   { key: 'segmentLogicalReads', label: 'Logical reads', format: 'count' },
-  { key: 'segmentRows', label: 'Rows', format: 'count', title: 'Actual rows of the operator and everything below it' },
-  { key: 'segmentRowsShare', label: 'Rows %', format: 'share', title: "Share of the statement's actual rows" },
+  {
+    key: 'segmentRows',
+    label: 'Actual rows',
+    format: 'count',
+    title: 'Actual rows of the operators of the subtree that report them (an operator without counters adds none)',
+  },
+  { key: 'segmentRowsShare', label: 'Actual rows %', format: 'share', title: "Share of the statement's actual rows" },
   { key: 'segmentRowsRead', label: 'Rows read', format: 'count' },
   { key: 'segmentRowsReadShare', label: 'Rows read %', format: 'share' },
   { key: 'segmentDataBytes', label: 'Est. data size', format: 'bytes', estimate: true },

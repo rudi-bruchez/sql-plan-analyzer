@@ -233,12 +233,10 @@ func TestSegmentCPUAdditive(t *testing.T) {
 				if math.Abs(val(n.SegmentCPUMs)-want) > 1e-6 {
 					t.Errorf("%s st%d node %d SegmentCPUMs = %s, want %v", filepath.Base(f), st.Index, n.ID, show(n.SegmentCPUMs), want)
 				}
-				// Segment rows and data volume add up the same way.
-				own := n.EstTotalRows
-				if n.ActualTotalRows != nil {
-					own = *n.ActualTotalRows
-				}
-				if !near(n.SegmentRows, own+rows, 1e-6) || !near(n.SegmentDataBytes, bytes, 1e-6) {
+				// Segment rows and data volume add up the same way; on an
+				// actual plan segment rows count actual rows only.
+				own := val(n.ActualTotalRows)
+				if math.Abs(val(n.SegmentRows)-(own+rows)) > 1e-6 || !near(n.SegmentDataBytes, bytes, 1e-6) {
 					t.Errorf("%s st%d node %d SegmentRows %s, SegmentDataBytes %s: want %v, %v", filepath.Base(f), st.Index, n.ID, show(n.SegmentRows), show(n.SegmentDataBytes), own+rows, bytes)
 				}
 				checked++
@@ -326,6 +324,46 @@ func TestVolumeShares(t *testing.T) {
 		for _, n := range est.Nodes {
 			if n.ActualRowsShare != nil || n.SegmentRowsShare != nil {
 				t.Errorf("estimated plan statement %d node %d: actual rows share set", est.ID, n.ID)
+			}
+		}
+	}
+}
+
+// TestSegmentRowsActualBasis: on a plan with actual rows, segment rows sum
+// actual rows only, so Rows and Rows % share one basis; on an estimated plan
+// they sum estimated rows.
+func TestSegmentRowsActualBasis(t *testing.T) {
+	st := onlyStatement(t, testcorpus.Path(t, "lab/panel1/row_par16.sqlplan"))
+	var den float64
+	for _, n := range st.Nodes {
+		den += val(n.ActualTotalRows)
+	}
+	root := st.Root()
+	if !near(root.SegmentRows, den, 1e-6) {
+		t.Errorf("root SegmentRows = %s, want the actual rows denominator %v", show(root.SegmentRows), den)
+	}
+	if !near(root.SegmentRowsShare, 1, 1e-9) {
+		t.Errorf("root SegmentRowsShare = %s, want 1", show(root.SegmentRowsShare))
+	}
+	// Node 12, a Compute Scalar without counters, adds no rows of its own.
+	n12, n13 := mustNode(t, st, 12), mustNode(t, st, 13)
+	if n12.ActualTotalRows != nil {
+		t.Fatalf("node 12 has actual rows: not the case this test is about")
+	}
+	if !near(n12.SegmentRows, val(n13.SegmentRows), 1e-6) {
+		t.Errorf("node 12 SegmentRows = %s, want node 13's %s", show(n12.SegmentRows), show(n13.SegmentRows))
+	}
+	if !near(n12.SegmentRowsShare, val(n12.SegmentRows)/den, 1e-12) {
+		t.Errorf("node 12 SegmentRowsShare = %s, want SegmentRows / %v", show(n12.SegmentRowsShare), den)
+	}
+	for _, est := range readFile(t, testcorpus.Path(t, "lab/panel1/txt_est.xml")).Statements {
+		if root := est.Root(); root != nil {
+			var sum float64
+			for _, n := range est.Nodes {
+				sum += n.EstTotalRows
+			}
+			if !near(root.SegmentRows, sum, 1e-6) {
+				t.Errorf("estimated statement %d: root SegmentRows = %s, want %v", est.ID, show(root.SegmentRows), sum)
 			}
 		}
 	}

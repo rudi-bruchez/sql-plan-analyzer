@@ -39,6 +39,9 @@ describe('filterProblem', () => {
   it('flags a comparison without a number and the grid does not apply it', () => {
     expect(filterProblem('>1.2.3')).not.toBeNull();
     expect(filterProblem('> abc')).not.toBeNull();
+    expect(filterProblem('>,')).not.toBeNull();
+    expect(filterProblem('=,')).not.toBeNull();
+    expect(filterRows([{ v: 0 }, { v: 5 }], { v: '=,' })).toHaveLength(2);
     expect(filterProblem('>100')).toBeNull();
     expect(filterProblem('<= 1,000')).toBeNull();
     expect(filterProblem('hash')).toBeNull();

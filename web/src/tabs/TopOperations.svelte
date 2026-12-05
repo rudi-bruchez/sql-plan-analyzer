@@ -26,7 +26,7 @@
     isParallel,
     OPERATOR_COLUMNS,
     operatorRows,
-    SEGMENT_COLUMNS,
+    segmentColumns,
     segmentRows,
     DEFAULT_COST_BASIS,
     type CostBasis,
@@ -76,7 +76,7 @@
     return sortKey ? sortRows(kept, sortKey as keyof Row, dir) : kept;
   });
 
-  const columns = $derived(mode === 'operators' ? OPERATOR_COLUMNS : SEGMENT_COLUMNS);
+  const columns = $derived(mode === 'operators' ? OPERATOR_COLUMNS : segmentColumns(st?.type ?? 'estimated'));
   const defaults = $derived(
     mode === 'segments' ? DEFAULT_SEGMENT_COLUMNS : actual ? DEFAULT_OPERATOR_COLUMNS : DEFAULT_ESTIMATED_COLUMNS,
   );

@@ -327,3 +327,18 @@ func TestTextReadsShareFields(t *testing.T) {
 		t.Errorf("data share not read from DataBytesShare")
 	}
 }
+
+// TestTextSegmentRowsBasis: segment rows say whether they are actual or
+// estimated, and on an actual plan they count actual rows only (row_par16:
+// 4,002,709 at the root, not 6,003,010 with the estimates of the two
+// Compute Scalars without counters).
+func TestTextSegmentRowsBasis(t *testing.T) {
+	out := text(t, load(t, testcorpus.Path(t, "lab/panel1/row_par16.sqlplan")))
+	if !strings.Contains(out, "segment at node 0 Parallelism (Gather Streams): CPU 1,417 ms, actual rows 4,002,709,") {
+		t.Errorf("row_par16: root segment line does not give 4,002,709 actual rows")
+	}
+	est := text(t, load(t, testcorpus.Path(t, "lab/panel1/txt_est.xml")))
+	if !strings.Contains(est, "estimated subtree cost 0.0032842, estimated rows 3,") {
+		t.Errorf("txt_est: segment line does not say estimated rows")
+	}
+}

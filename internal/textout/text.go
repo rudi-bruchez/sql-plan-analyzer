@@ -471,7 +471,11 @@ func topSegments(o *out, st *plan.Statement, top int) {
 		} else {
 			parts = append(parts, "estimated subtree cost "+cost(n.SubtreeCost))
 		}
-		parts = append(parts, "rows "+optCount(n.SegmentRows), "data "+optBytes(n.SegmentDataBytes))
+		rowsLabel := "actual rows "
+		if st.Type == plan.PlanEstimated {
+			rowsLabel = "estimated rows "
+		}
+		parts = append(parts, rowsLabel+optCount(n.SegmentRows), "data "+optBytes(n.SegmentDataBytes))
 		o.line("%d. segment at node %d %s: %s", i+1, n.ID, opName(n), strings.Join(parts, ", "))
 	}
 }

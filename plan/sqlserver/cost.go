@@ -95,7 +95,7 @@ func computeCosts(st *plan.Statement) {
 		}
 	}
 	if root := st.Root(); root != nil {
-		segments(root, times)
+		segments(root, times, st.Type != plan.PlanEstimated)
 	}
 	// Segment elapsed, serial plans only: the segment root's contribution
 	// to its parent by the rules of 8.1.2, capped at the statement elapsed.
@@ -174,25 +174,41 @@ func sumSubtree(n *plan.Node, own, seg func(*plan.Node) **float64) {
 
 // segments fills SegmentCPUMs, SegmentRows and SegmentDataBytes of n and its
 // descendants: sums over the subtree. Segment CPU is nil when no operator of
-// the subtree has a self CPU (or the plan has no operator times).
-func segments(n *plan.Node, times bool) {
-	var cpu *float64
+// the subtree has a self CPU (or the plan has no operator times). Segment
+// rows, on a plan with actual rows, sum the actual rows of the operators
+// that have them, never an estimate (a Compute Scalar without counters adds
+// nothing), so they have the basis of the actual rows share; nil when no
+// operator of the subtree has actual rows. On an estimated plan they sum the
+// estimated rows.
+func segments(n *plan.Node, times, actual bool) {
+	var cpu, rows *float64
 	if times && n.SelfCPUMs != nil {
 		cpu = ptr(*n.SelfCPUMs)
 	}
-	rows, bytes := nodeRows(n), *n.DataBytes
+	switch {
+	case !actual:
+		rows = ptr(n.EstTotalRows)
+	case n.ActualTotalRows != nil:
+		rows = ptr(*n.ActualTotalRows)
+	}
+	bytes := *n.DataBytes
 	for _, c := range n.Children {
-		segments(c, times)
+		segments(c, times, actual)
 		if c.SegmentCPUMs != nil {
 			if cpu == nil {
 				cpu = ptr(0)
 			}
 			*cpu += *c.SegmentCPUMs
 		}
-		rows += *c.SegmentRows
+		if c.SegmentRows != nil {
+			if rows == nil {
+				rows = ptr(0)
+			}
+			*rows += *c.SegmentRows
+		}
 		bytes += *c.SegmentDataBytes
 	}
-	n.SegmentCPUMs, n.SegmentRows, n.SegmentDataBytes = cpu, ptr(rows), ptr(bytes)
+	n.SegmentCPUMs, n.SegmentRows, n.SegmentDataBytes = cpu, rows, ptr(bytes)
 }
 
 // computeShares fills the measured shares of a statement with operator times

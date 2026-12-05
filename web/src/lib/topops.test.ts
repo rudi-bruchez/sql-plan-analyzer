@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { sortRows } from './grid';
-import { operatorRows, segmentRows } from './topops';
+import { operatorRows, segmentColumns, segmentRows } from './topops';
 import par16 from './fixtures/row_par16.json';
 import overshoot from './fixtures/serial_above_overshoot2.json';
 import type { Node, Statement } from './types';
@@ -48,16 +48,21 @@ describe('operatorRows on serial_above_overshoot2', () => {
 });
 
 describe('segmentRows on row_par16', () => {
-  it('does not fold a high-volume branch with little CPU when sorted by rows', () => {
-    // Node 13 (the scan, 2,000,000 rows) adds no CPU to its parent segment,
-    // node 12 (a Compute Scalar without counters, 4,000,000 rows): folded by
-    // CPU, kept by rows.
+  it('does not fold a high-volume branch when sorted by rows, and folds by the sorted metric', () => {
+    // Segment rows count actual rows only (Go): node 12, a Compute Scalar
+    // without counters, adds no rows, so the scan below it (node 13) folds
+    // into it by rows, and by CPU too (697 vs 697 ms). The 2,000,000-row
+    // branch at node 12 stays its own row both ways (its parent, node 11,
+    // has 4,000,000 rows and 1,079 ms). The fold depends on the metric:
+    // node 11 (4,000,000 rows) folds into node 10 (4,000,301) by rows but
+    // not by CPU (1,079 against 1,397 ms).
     const byCpu = segmentRows(rp, 'segmentCpuMs');
     expect(byCpu.map((r) => r.nodeId)).not.toContain(13);
     expect(byCpu.find((r) => r.nodeId === 12)?.folded).toContain(13);
+    expect(byCpu.map((r) => r.nodeId)).toContain(11);
     const byRows = segmentRows(rp, 'segmentRows');
-    expect(byRows.map((r) => r.nodeId)).toContain(13);
     expect(byRows.map((r) => r.nodeId)).toContain(12);
+    expect(byRows.map((r) => r.nodeId)).not.toContain(11);
   });
   it('has no elapsed value on a parallel plan', () => {
     const rows = segmentRows(rp);
@@ -105,5 +110,14 @@ describe('segment folding threshold', () => {
   });
   it('keeps a child whose parent is more than 1.1 times its value', () => {
     expect(ids(pair(111))).toEqual([0, 1]);
+  });
+});
+
+describe('segmentColumns', () => {
+  it('says actual or estimated rows by plan type', () => {
+    const label = (t: Statement['type']) => segmentColumns(t).find((c) => c.key === 'segmentRows')!.label;
+    expect(label('actual')).toBe('Actual rows');
+    expect(label('actualNoTimes')).toBe('Actual rows');
+    expect(label('estimated')).toBe('Est. rows');
   });
 });
