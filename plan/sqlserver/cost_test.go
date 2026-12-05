@@ -73,6 +73,18 @@ func TestSharesAddUp(t *testing.T) {
 	if n := mustNode(t, st, 10); !near(n.CPUShare, 318.0/2084, 0.002) {
 		t.Errorf("node 10 CPUShare = %s, want %v", show(n.CPUShare), 318.0/2084)
 	}
+
+	// Both bases set, by hand from mixed_cpu2.sqlplan: node 6 (Clustered
+	// Index Seek, row mode leaf) has ActualCPUms 247 and ActualLogicalReads
+	// 574982 (ActualPhysicalReads 0); node 5 has the only other logical
+	// reads, 30355; CpuTime is 647.
+	st = onlyStatement(t, testcorpus.Path(t, "lab/panel1/mixed_cpu2.sqlplan"))
+	n := mustNode(t, st, 6)
+	cpuShare, ioShare := 247.0/647, 574982.0/(574982+30355)
+	if !near(n.CPUShare, cpuShare, 1e-9) || !near(n.IOShare, ioShare, 1e-9) || !near(n.CombinedShare, (cpuShare+ioShare)/2, 1e-9) {
+		t.Errorf("mixed_cpu2 node 6 shares CPU %s, I/O %s, combined %s: want %v, %v, %v",
+			show(n.CPUShare), show(n.IOShare), show(n.CombinedShare), cpuShare, ioShare, (cpuShare+ioShare)/2)
+	}
 }
 
 func TestShareBasisFallback(t *testing.T) {
@@ -135,6 +147,21 @@ func TestSegmentElapsedSerialOnly(t *testing.T) {
 	if root.SegmentElapsedMs == nil || *root.SegmentElapsedMs > *st.ElapsedMs {
 		t.Errorf("mixed_cpu2 root SegmentElapsedMs = %s, want set and at most %v", show(root.SegmentElapsedMs), *st.ElapsedMs)
 	}
+
+	// The cap at the statement elapsed: with ElapsedTime lowered to 300 ms,
+	// the root (646 ms uncapped) and node 2 (Nested Loops, 639 ms) are
+	// capped at 300, and node 6 (247 ms) is left as it is.
+	if !near(root.SegmentElapsedMs, 646, 1e-9) {
+		t.Fatalf("mixed_cpu2 root SegmentElapsedMs = %s, want 646 before the cap", show(root.SegmentElapsedMs))
+	}
+	lowered := 300.0
+	st.ElapsedMs = &lowered
+	computeCosts(st)
+	for id, want := range map[int]float64{0: 300, 2: 300, 6: 247} {
+		if n := mustNode(t, st, id); !near(n.SegmentElapsedMs, want, 1e-9) {
+			t.Errorf("mixed_cpu2 with ElapsedMs 300: node %d SegmentElapsedMs = %s, want %v", id, show(n.SegmentElapsedMs), want)
+		}
+	}
 }
 
 func TestSegmentCPUAdditive(t *testing.T) {
@@ -167,6 +194,13 @@ func TestSegmentCPUAdditive(t *testing.T) {
 				checked++
 			}
 		}
+	}
+	// DataBytes uses actual rows when known: mixed_cpu2 node 5 (Clustered
+	// Index Scan) returned 200000 rows against an estimate of 346410, with
+	// AvgRowSize 119.
+	st := onlyStatement(t, testcorpus.Path(t, "lab/panel1/mixed_cpu2.sqlplan"))
+	if n := mustNode(t, st, 5); !near(n.DataBytes, 200000*119, 1e-6) {
+		t.Errorf("mixed_cpu2 node 5 DataBytes = %s, want %v", show(n.DataBytes), 200000*119)
 	}
 	if checked < 100 {
 		t.Errorf("only %d nodes checked", checked)
