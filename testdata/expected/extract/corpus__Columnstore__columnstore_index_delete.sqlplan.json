@@ -1,0 +1,16 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "corpus/Columnstore/columnstore_index_delete.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 1.0,
+    "selfElapsedMs": 1.0
+   },
+   "1": {
+    "selfCpuMs": 1.0,
+    "selfElapsedMs": 1.0
+   }
+  }
+ }
+}

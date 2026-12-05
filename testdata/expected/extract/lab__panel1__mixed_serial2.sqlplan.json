@@ -1,0 +1,28 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "lab/panel1/mixed_serial2.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 5.0,
+    "selfElapsedMs": 3.0
+   },
+   "1": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "2": {
+    "selfCpuMs": 344.0,
+    "selfElapsedMs": 346.0
+   },
+   "3": {
+    "selfCpuMs": 7.0,
+    "selfElapsedMs": 7.0
+   },
+   "4": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   }
+  }
+ }
+}

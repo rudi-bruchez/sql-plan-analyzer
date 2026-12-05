@@ -1,0 +1,28 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "corpus/Columnstore/columnstore_index_update.sqlplan",
+ "statements": {
+  "1": {
+   "1": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "2": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "3": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "4": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "5": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   }
+  }
+ }
+}

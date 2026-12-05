@@ -1,0 +1,20 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "lab/capture/qs_hint.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 1.0
+   },
+   "2": {
+    "selfCpuMs": 158.0,
+    "selfElapsedMs": 158.0
+   }
+  }
+ }
+}

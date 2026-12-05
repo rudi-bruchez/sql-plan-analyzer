@@ -1,0 +1,40 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "corpus/index_spool.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 2.0,
+    "selfElapsedMs": 3.0
+   },
+   "2": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "3": {
+    "selfCpuMs": 5.0,
+    "selfElapsedMs": 4.0
+   },
+   "4": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "5": {
+    "selfCpuMs": 9.0,
+    "selfElapsedMs": 9.0
+   },
+   "6": {
+    "selfCpuMs": 22.0,
+    "selfElapsedMs": 25.0
+   },
+   "7": {
+    "selfCpuMs": 1.0,
+    "selfElapsedMs": 1.0
+   }
+  }
+ }
+}

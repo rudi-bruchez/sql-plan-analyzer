@@ -1,0 +1,24 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "corpus/spilltotempdb.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 9319.0,
+    "selfElapsedMs": 3713.0
+   },
+   "2": {
+    "selfCpuMs": 36881.0,
+    "selfElapsedMs": 30214.0
+   },
+   "3": {
+    "selfCpuMs": 6367.0,
+    "selfElapsedMs": 16261.0
+   }
+  }
+ }
+}

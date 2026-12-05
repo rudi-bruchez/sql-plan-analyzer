@@ -1,0 +1,32 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "lab/panel2/batch_par_agg.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 44.0,
+    "selfElapsedMs": 14.0
+   },
+   "2": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "3": {
+    "selfCpuMs": 34.0,
+    "selfElapsedMs": 9.0
+   },
+   "4": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "5": {
+    "selfCpuMs": 6.0,
+    "selfElapsedMs": 2.0
+   }
+  }
+ }
+}

@@ -1,0 +1,32 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "lab/panel2/nl_spool_dop16.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 2451.0,
+    "selfElapsedMs": 217.0
+   },
+   "2": {
+    "selfCpuMs": 9.0,
+    "selfElapsedMs": 2.0
+   },
+   "3": {
+    "selfCpuMs": 10881.0,
+    "selfElapsedMs": 960.0
+   },
+   "4": {
+    "selfCpuMs": 4383.0,
+    "selfElapsedMs": 360.0
+   },
+   "5": {
+    "selfCpuMs": 9132.0,
+    "selfElapsedMs": 732.0
+   }
+  }
+ }
+}

@@ -1,0 +1,32 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "lab/panel2/nl_par_inner.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 37.0,
+    "selfElapsedMs": 18.0
+   },
+   "2": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "3": {
+    "selfCpuMs": 155.0,
+    "selfElapsedMs": 74.0
+   },
+   "4": {
+    "selfCpuMs": 401.0,
+    "selfElapsedMs": 134.0
+   },
+   "5": {
+    "selfCpuMs": 949.0,
+    "selfElapsedMs": 317.0
+   }
+  }
+ }
+}

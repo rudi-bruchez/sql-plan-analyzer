@@ -1,0 +1,20 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "corpus/clustered index delete.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "2": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   }
+  }
+ }
+}

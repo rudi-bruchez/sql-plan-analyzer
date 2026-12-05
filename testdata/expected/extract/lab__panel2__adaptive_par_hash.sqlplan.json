@@ -1,0 +1,40 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "lab/panel2/adaptive_par_hash.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "12": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "2": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "3": {
+    "selfCpuMs": 4.0,
+    "selfElapsedMs": 3.0
+   },
+   "4": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "6": {
+    "selfCpuMs": 15.0,
+    "selfElapsedMs": 7.0
+   },
+   "7": {
+    "selfCpuMs": 2.0,
+    "selfElapsedMs": 1.0
+   },
+   "9": {
+    "selfCpuMs": 8.0,
+    "selfElapsedMs": 2.0
+   }
+  }
+ }
+}

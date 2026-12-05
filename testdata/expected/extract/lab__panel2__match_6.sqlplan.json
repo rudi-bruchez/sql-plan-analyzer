@@ -1,0 +1,16 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "lab/panel2/match_6.sqlplan",
+ "statements": {
+  "7": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   }
+  }
+ }
+}

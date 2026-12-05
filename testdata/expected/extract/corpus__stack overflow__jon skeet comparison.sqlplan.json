@@ -1,0 +1,40 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "corpus/stack overflow/jon skeet comparison.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "13": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "15": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "3": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "5": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "7": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "9": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   }
+  }
+ }
+}

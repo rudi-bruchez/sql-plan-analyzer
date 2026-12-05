@@ -1,0 +1,64 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "corpus/Columnstore/columnstore_index_merge.sqlplan",
+ "statements": {
+  "1": {
+   "1": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "10": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "11": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "12": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "13": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "14": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "2": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "3": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "4": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "5": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "6": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "7": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "8": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "9": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   }
+  }
+ }
+}

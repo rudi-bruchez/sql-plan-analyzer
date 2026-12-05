@@ -1,0 +1,48 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "corpus/Not showing Seek Predicates.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "2": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "22": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "23": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "25": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "26": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "3": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "4": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "6": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   }
+  }
+ }
+}

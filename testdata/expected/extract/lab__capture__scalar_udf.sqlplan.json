@@ -1,0 +1,20 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "lab/capture/scalar_udf.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 75.0,
+    "selfElapsedMs": 75.0
+   },
+   "1": {
+    "selfCpuMs": 2.0,
+    "selfElapsedMs": 2.0
+   },
+   "2": {
+    "selfCpuMs": 154.0,
+    "selfElapsedMs": 154.0
+   }
+  }
+ }
+}

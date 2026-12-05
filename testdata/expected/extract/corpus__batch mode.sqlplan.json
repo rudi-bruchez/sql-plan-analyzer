@@ -1,0 +1,28 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "corpus/batch mode.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 122.0,
+    "selfElapsedMs": 42.0
+   },
+   "2": {
+    "selfCpuMs": 617.0,
+    "selfElapsedMs": 204.0
+   },
+   "3": {
+    "selfCpuMs": 2307.0,
+    "selfElapsedMs": 606.0
+   },
+   "4": {
+    "selfCpuMs": 59.0,
+    "selfElapsedMs": 19.0
+   }
+  }
+ }
+}

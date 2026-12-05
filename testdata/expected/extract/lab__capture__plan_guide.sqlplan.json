@@ -1,0 +1,16 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "lab/capture/plan_guide.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 2.0,
+    "selfElapsedMs": 2.0
+   },
+   "1": {
+    "selfCpuMs": 161.0,
+    "selfElapsedMs": 162.0
+   }
+  }
+ }
+}

@@ -1,0 +1,36 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "lab/panel2/adaptive_par_nl.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "10": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "2": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 1.0
+   },
+   "3": {
+    "selfCpuMs": 2.0,
+    "selfElapsedMs": 1.0
+   },
+   "5": {
+    "selfCpuMs": 2.0,
+    "selfElapsedMs": 1.0
+   },
+   "7": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   }
+  }
+ }
+}

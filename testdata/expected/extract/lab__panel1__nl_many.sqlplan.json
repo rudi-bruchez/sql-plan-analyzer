@@ -1,0 +1,36 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "lab/panel1/nl_many.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 62.0,
+    "selfElapsedMs": 62.0
+   },
+   "2": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "3": {
+    "selfCpuMs": 439.0,
+    "selfElapsedMs": 439.0
+   },
+   "6": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "7": {
+    "selfCpuMs": 88.0,
+    "selfElapsedMs": 88.0
+   },
+   "8": {
+    "selfCpuMs": 752.0,
+    "selfElapsedMs": 752.0
+   }
+  }
+ }
+}

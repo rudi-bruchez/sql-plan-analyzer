@@ -1,0 +1,32 @@
+{
+ "extractVersion": "1.6.1",
+ "plan": "lab/panel1/batch_over_row.sqlplan",
+ "statements": {
+  "1": {
+   "0": {
+    "selfCpuMs": 0.0,
+    "selfElapsedMs": 0.0
+   },
+   "1": {
+    "selfCpuMs": 18.0,
+    "selfElapsedMs": 18.0
+   },
+   "2": {
+    "selfCpuMs": 557.0,
+    "selfElapsedMs": 557.0
+   },
+   "5": {
+    "selfCpuMs": 1.0,
+    "selfElapsedMs": 1.0
+   },
+   "6": {
+    "selfCpuMs": 71.0,
+    "selfElapsedMs": 71.0
+   },
+   "7": {
+    "selfCpuMs": 782.0,
+    "selfElapsedMs": 782.0
+   }
+  }
+ }
+}
