@@ -43,7 +43,7 @@ func Read(r io.Reader, source string) (*plan.Plan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
 	}
-	b := &builder{p: &plan.Plan{Engine: plan.EngineSQLServer, Source: source, Statements: []*plan.Statement{}}, qps: map[*plan.Statement]*elem{}}
+	b := &builder{p: &plan.Plan{Engine: plan.EngineSQLServer, Source: source, Statements: []*plan.Statement{}}, qps: map[*plan.Statement]*elem{}, defines: map[*plan.Node]map[string]bool{}}
 	for _, seq := range root.all("BatchSequence") {
 		for _, batch := range seq.all("Batch") {
 			for _, stmts := range batch.all("Statements") {
@@ -53,7 +53,7 @@ func Read(r io.Reader, source string) (*plan.Plan, error) {
 	}
 	for _, st := range b.p.Statements {
 		computeRows(st)
-		computeOutputSources(st)
+		computeOutputSources(st, b.defines)
 		computeSelfTimes(st)
 		computeCosts(st)
 		computeTabs(st, b.qps[st])
@@ -183,6 +183,9 @@ type builder struct {
 	// qps keeps the QueryPlan element of each statement that has one, for
 	// the tabs computed after the numbers.
 	qps map[*plan.Statement]*elem
+	// defines holds, per node, the columns (as columnRef writes them) that
+	// the DefinedValues of its operator element define.
+	defines map[*plan.Node]map[string]bool
 }
 
 // statements reads the statement elements of a Statements element.
@@ -387,6 +390,14 @@ func (b *builder) relOp(st *plan.Statement, el *elem, parent *plan.Node) {
 	if op != nil {
 		b.operator(n, op)
 		n.ImplicitConversion = implicitConversion(n, op)
+		for _, dv := range op.child("DefinedValues").all("DefinedValue") {
+			if refs := dv.all("ColumnReference"); len(refs) > 0 {
+				if b.defines[n] == nil {
+					b.defines[n] = map[string]bool{}
+				}
+				b.defines[n][columnRef(refs[0])] = true
+			}
+		}
 	}
 	for _, c := range childRelOps(el) {
 		b.relOp(st, c, n)
@@ -697,26 +708,48 @@ func busiestThread(ts []plan.ThreadCounters) *int {
 }
 
 // computeOutputSources fills OutputSources: for each OutputList column of a
-// node, the deepest descendant whose own OutputList holds the same column,
-// the first in pre-order on a tie, or -1. The properties panel links the
-// column to that operator (spec 9.5).
-func computeOutputSources(st *plan.Statement) {
+// node, the operator below that produces it (spec 9.5 links the column to
+// it). defines holds, per node, the columns its DefinedValues define.
+func computeOutputSources(st *plan.Statement, defines map[*plan.Node]map[string]bool) {
 	for _, n := range st.Nodes {
 		n.OutputSources = make([]int, len(n.OutputList))
 		for i, col := range n.OutputList {
-			best, bestDepth := -1, 0
-			var walk func(x *plan.Node, depth int)
-			walk = func(x *plan.Node, depth int) {
-				for _, c := range x.Children {
-					if depth+1 > bestDepth && slices.Contains(c.OutputList, col) {
-						best, bestDepth = c.ID, depth+1
-					}
-					walk(c, depth+1)
-				}
-			}
-			walk(n, 0)
-			n.OutputSources[i] = best
+			n.OutputSources[i] = outputSource(n, col, defines)
 		}
+	}
+}
+
+// outputSource follows col down from n through the children that output
+// it. It stops at an operator whose DefinedValues define col, which is the
+// source (-1 when it is n itself, as a column redefined under the same name
+// is n's own). Otherwise the source is the last operator on that path: none
+// of its children outputs col, or more than one does and the path cannot
+// tell which (-1 when that is n). A child that does not output col is never
+// searched, so a column is never linked into an unrelated branch.
+func outputSource(n *plan.Node, col string, defines map[*plan.Node]map[string]bool) int {
+	if defines[n][col] {
+		return -1
+	}
+	cur := n
+	for {
+		var next *plan.Node
+		found := 0
+		for _, c := range cur.Children {
+			if slices.Contains(c.OutputList, col) {
+				next = c
+				found++
+			}
+		}
+		if found != 1 {
+			if cur == n {
+				return -1
+			}
+			return cur.ID
+		}
+		if defines[next][col] {
+			return next.ID
+		}
+		cur = next
 	}
 }
 

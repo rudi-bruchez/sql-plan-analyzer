@@ -441,3 +441,101 @@ func TestImplicitConversion(t *testing.T) {
 		t.Errorf("match_1 node 0: ImplicitConversion false, want true (CONVERT_IMPLICIT in its predicates)")
 	}
 }
+
+// TestOutputSourcesRedefined: window_spool's Stream Aggregate (node 3)
+// defines [r].[Numeric] = ANY(...) under the name its input already has, so
+// the Compute Scalar above (node 2) gets the column from node 3, and node 3
+// from nobody below (its own definition), not from the scan of #Real.
+func TestOutputSourcesRedefined(t *testing.T) {
+	p := readFile(t, testcorpus.Path(t, "corpus/window_spool.sqlplan"))
+	st := p.Statements[0]
+	const col = "[tempdb].[dbo].[#Real].[Numeric] as [r].[Numeric]"
+	for id, want := range map[int]int{2: 3, 3: -1} {
+		n := st.Node(id)
+		i := slices.Index(n.OutputList, col)
+		if i < 0 {
+			t.Fatalf("node %d does not output %s: %q", id, col, n.OutputList)
+		}
+		if n.OutputSources[i] != want {
+			t.Errorf("node %d source of %s = %d, want %d", id, col, n.OutputSources[i], want)
+		}
+	}
+}
+
+// TestOutputSourceBranches: the search goes down only through children that
+// output the column. Tree: 0 outputs c, with children 1 (outputs c, child
+// 3, a read defining c) and 2 (does not output c, child 4, which does not
+// either, child 5, a deeper read of the same table outputting c). The
+// source of c at 0 is 3, never 5. When two children output c, the path
+// stops at their parent.
+func TestOutputSourceBranches(t *testing.T) {
+	const c = "[dbo].[t].[c]"
+	mk := func(id int, out ...string) *plan.Node {
+		n := plan.NewNode()
+		n.ID = id
+		n.OutputList = out
+		return n
+	}
+	link := func(p *plan.Node, kids ...*plan.Node) {
+		for _, k := range kids {
+			p.Children = append(p.Children, k)
+			k.Parent = p
+		}
+	}
+	n0, n1, n2, n3, n4, n5 := mk(0, c), mk(1, c), mk(2), mk(3, c), mk(4), mk(5, c)
+	link(n0, n1, n2)
+	link(n1, n3)
+	link(n2, n4)
+	link(n4, n5)
+	defines := map[*plan.Node]map[string]bool{n3: {c: true}, n5: {c: true}}
+	if got := outputSource(n0, c, defines); got != 3 {
+		t.Errorf("source of c at node 0 = %d, want 3", got)
+	}
+	// Both children of a join output c: node 6 has children 7 and 8, both
+	// reads outputting c; node 9 above 6 gets 6, node 6 gets none.
+	n6, n7, n8, n9 := mk(6, c), mk(7, c), mk(8, c), mk(9, c)
+	link(n6, n7, n8)
+	link(n9, n6)
+	d2 := map[*plan.Node]map[string]bool{n7: {c: true}, n8: {c: true}}
+	if got := outputSource(n9, c, d2); got != 6 {
+		t.Errorf("source of c at node 9 = %d, want 6", got)
+	}
+	if got := outputSource(n6, c, d2); got != -1 {
+		t.Errorf("source of c at node 6 = %d, want -1", got)
+	}
+	// Without a definition below, the deepest operator on the path.
+	if got := outputSource(n0, c, map[*plan.Node]map[string]bool{}); got != 3 {
+		t.Errorf("source of c at node 0 without definitions = %d, want 3", got)
+	}
+}
+
+// TestImplicitConversionSeek: CONVERT_IMPLICIT only in the seek keys sets
+// the flag, for SeekPredicates (clustered index seek.sqlplan node 0, whose
+// only CONVERT_IMPLICIT is in its seek) and for a SeekPredicateNew written
+// directly under an index spool (synthetic plan).
+func TestImplicitConversionSeek(t *testing.T) {
+	p := readFile(t, testcorpus.Path(t, "corpus/clustered index seek.sqlplan"))
+	n := p.Statements[0].Node(0)
+	for _, pr := range n.Predicates {
+		if pr.Kind != "seek" && strings.Contains(pr.Raw, "CONVERT_IMPLICIT") {
+			t.Fatalf("node 0 has CONVERT_IMPLICIT outside its seek: %s", pr.Raw)
+		}
+	}
+	if !n.ImplicitConversion {
+		t.Error("clustered index seek node 0: ImplicitConversion false, want true (seek keys)")
+	}
+	const spool = `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.5"><BatchSequence><Batch><Statements>
+<StmtSimple StatementText="select 1" StatementId="1" StatementType="SELECT"><QueryPlan>
+<RelOp NodeId="0" PhysicalOp="Index Spool" LogicalOp="Lazy Spool" EstimateRows="1" EstimatedTotalSubtreeCost="0.01">
+<OutputList><ColumnReference Column="c"/></OutputList>
+<Spool><SeekPredicateNew><SeekKeys><Prefix ScanType="EQ"><RangeColumns><ColumnReference Column="c"/></RangeColumns>
+<RangeExpressions><ScalarOperator ScalarString="CONVERT_IMPLICIT(int,[@p],0)"><Identifier><ColumnReference Column="@p"/></Identifier></ScalarOperator></RangeExpressions>
+</Prefix></SeekKeys></SeekPredicateNew></Spool></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
+	sp, err := Read(strings.NewReader(spool), "spool.sqlplan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := sp.Statements[0].Node(0); s == nil || !s.ImplicitConversion {
+		t.Errorf("index spool with CONVERT_IMPLICIT in SeekPredicateNew: ImplicitConversion false, want true")
+	}
+}
