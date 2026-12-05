@@ -1,0 +1,61 @@
+# Runs the Go tests on Linux, macOS and Windows on every push. On Linux it
+# also runs the two checks that need tools (spec 11.4 and 13): the committed
+# front-end build must match the source (SPA_CHECK_DIST=1, Node 22), and the
+# end-to-end test must run in a real browser (SPA_E2E_REQUIRED=1, Deno and
+# Chrome). With those variables set, a missing tool fails the run instead of
+# skipping the test. The front end is built on linux/amd64 only, since the
+# bundler's native binary differs per platform.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.27.x'
+
+      - name: Set up Node 22
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+
+      - name: Set up Deno
+        if: runner.os == 'Linux'
+        uses: denoland/setup-deno@v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Check Chrome
+        if: runner.os == 'Linux'
+        # The ubuntu runner image ships google-chrome, which the end-to-end
+        # test finds on the PATH.
+        run: google-chrome --version
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        if: runner.os != 'Linux'
+        run: go test ./...
+
+      - name: go test, with the build check and the end-to-end test required
+        if: runner.os == 'Linux'
+        env:
+          SPA_CHECK_DIST: '1'
+          SPA_E2E_REQUIRED: '1'
+        run: go test ./...
