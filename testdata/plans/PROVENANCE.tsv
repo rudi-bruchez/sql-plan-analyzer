@@ -1,0 +1,128 @@
+corpus/adaptive_join_estimated.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/adaptive_join.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/assert.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/batch_hash_table_build.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/batch mode estimated.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/batch mode.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/clustered index delete.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/clustered_index_merge.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/clustered index scan.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/clustered index seek.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/clustered index update.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/Columnstore/columnstore_index_delete.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/Columnstore/columnstore_index_insert.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/Columnstore/columnstore_index_merge.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/Columnstore/columnstore_index_update.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/columns_with_no_statistics.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/compute_scalar_pass_through.sqlplan	Rudi lab	2026-10-24
+corpus/concatenation.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/constant scan.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/Cursors/cursor2.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/Cursors/cursorPlan.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/Cursors/Keyset Cursor.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/Cursors/SnapshotCursor.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/deleted_scan.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/HashSpillDetails.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/index_delete.sqplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/index_insert.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/index_spool.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/index_update.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/issue1.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/issue_39.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/issue7.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/KeyLookup.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/many_lines2.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/nested loops.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/Not showing Seek Predicates.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/QueryPlan-293288248.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/rid_lookup.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/sort.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/spilltotempdb.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/stack overflow/How many upvotes do I have for each tag.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/stack overflow/how unsung am i.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/stack overflow/inequality_index.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/stack overflow/jon skeet comparison.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/stack overflow/my comment score distribution.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/stack overflow/what is my accepted answer percentage rate.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/StmtCond.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/StmtUseDb.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/stream aggregate.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/table insert.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/table_merge.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/table_valued_functon.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/three nested loops.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/udx.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/unmatched_index.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+corpus/window_spool.sqlplan	html-query-plan (Justin Pealing), public	2026-12-04
+lab/capture/batch_comments.sqlplan	Task 0 lab capture, sql2022 CU26	2026-12-05
+lab/capture/forced_qs.sqlplan	Task 0 lab capture, sql2022 CU26	2026-12-05
+lab/capture/noexpand.sqlplan	Task 0 lab capture, sql2022 CU26	2026-12-05
+lab/capture/plan_guide.sqlplan	Task 0 lab capture, sql2022 CU26	2026-12-05
+lab/capture/psp_dispatcher.sqlplan	Task 0 lab capture, sql2022 CU26	2026-12-05
+lab/capture/psp_variant.sqlplan	Task 0 lab capture, sql2022 CU26	2026-12-05
+lab/capture/qs_hint.sqlplan	Task 0 lab capture, sql2022 CU26	2026-12-05
+lab/capture/scalar_udf.sqlplan	Task 0 lab capture, sql2022 CU26	2026-12-05
+lab/capture/use_plan.sqlplan	Task 0 lab capture, sql2022 CU26	2026-12-05
+lab/panel1/batch_over_row_par.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/batch_over_row.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/batch_par.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/batch_serial.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/long_statement.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/lqps.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/mixed_cpu2.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/mixed_cpu.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/mixed_par2.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/mixed_par.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/mixed_serial2.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/mixed_serial.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/nl_many.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/row_par16.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/row_par.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/row_serial.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel1/txt_est.xml	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/adaptive_hash.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/adaptive_nl.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/adaptive_par_hash.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/adaptive_par_nl.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/agg_dop2.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/agg_dop8.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/batch_cs_dop8.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/batch_cs_join_dop8.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/batch_par_agg.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/batch_par_distinct.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/batch_par_join.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/batch_par_window.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_10.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_11.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_12.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_13.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_14.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_15.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_16.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_1.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_2.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_3.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_4.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_5.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_6.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_7.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_8.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match_9.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/matchest.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/match.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/nl_inner_gather.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/nl_one_per_thread.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/nl_par_inner.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/nl_scalar_then_par.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/nl_spool_dop16.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/nl_two_rows.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/ovs_a.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/ovs_b.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/serial_above_gather.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/serial_above_overshoot2.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/serial_above_overshoot.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/serial_sort_above_gather.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/serial_work_above_gather4.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/serial_work_above_gather.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/two_gather.sqlplan	review panel lab, sql2022 CU26	2026-12-04
+lab/panel2/two_gather_union.sqlplan	review panel lab, sql2022 CU26	2026-12-04

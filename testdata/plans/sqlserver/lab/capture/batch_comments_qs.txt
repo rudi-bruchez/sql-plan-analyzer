@@ -1,0 +1,6 @@
+(@1 tinyint)SELECT [Amount] FROM [dbo].[Orders] WHERE [OrderId]=@1
+GO
+SELECT CustomerId, COUNT(*) AS N FROM dbo.Orders WHERE CustomerId BETWEEN 10 AND 20 GROUP BY CustomerId
+GO
+SELECT TOP (5) OrderId, Amount FROM dbo.Orders ORDER BY Amount DESC
+GO
