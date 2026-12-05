@@ -1,0 +1,307 @@
+package sqlserver
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
+	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
+)
+
+func readFile(t *testing.T, path string) *plan.Plan {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	p, err := Read(f, path)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return p
+}
+
+// corpusFiles returns the files of the public corpus (corpus/ subfolder).
+func corpusFiles(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for _, f := range testcorpus.Files(t) {
+		if strings.Contains(filepath.ToSlash(f), "/sqlserver/corpus/") {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// checkTree verifies node ids are unique per statement and every non-root
+// ParentID names a node of the same statement.
+func checkTree(t *testing.T, name string, p *plan.Plan) {
+	t.Helper()
+	for _, st := range p.Statements {
+		seen := map[int]bool{}
+		for _, n := range st.Nodes {
+			if seen[n.ID] {
+				t.Errorf("%s: statement %d: node id %d repeated", name, st.Index, n.ID)
+			}
+			seen[n.ID] = true
+		}
+		for i, n := range st.Nodes {
+			if i == 0 {
+				if n.ParentID != -1 {
+					t.Errorf("%s: statement %d: root %d has ParentID %d", name, st.Index, n.ID, n.ParentID)
+				}
+				continue
+			}
+			if !seen[n.ParentID] {
+				t.Errorf("%s: statement %d: node %d has ParentID %d, not a node of the statement", name, st.Index, n.ID, n.ParentID)
+			}
+		}
+	}
+}
+
+func TestReadRejectsNonPlans(t *testing.T) {
+	raw, err := os.ReadFile(testcorpus.Find(t, "spilltotempdb.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name        string
+		in          []byte
+		notShowplan bool
+	}{
+		{"empty", nil, false},
+		{"truncated", raw[:1000], false},
+		{"html", []byte("<html/>"), true},
+		{"postgres json", []byte(`[{"Plan":{}}]`), true},
+	}
+	for _, c := range cases {
+		p, err := Read(bytes.NewReader(c.in), c.name)
+		if err == nil {
+			t.Errorf("%s: no error, plan %+v", c.name, p)
+			continue
+		}
+		if c.notShowplan && !errors.Is(err, ErrNotShowplan) {
+			t.Errorf("%s: error %v does not wrap ErrNotShowplan", c.name, err)
+		}
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) {
+	clear(b)
+	return len(b), nil
+}
+
+func TestReadRefusesHugeFile(t *testing.T) {
+	_, err := Read(io.LimitReader(zeros{}, MaxPlanBytes+1), "huge")
+	if err == nil || !strings.Contains(err.Error(), "64 MiB") {
+		t.Fatalf("want an error naming 64 MiB, got %v", err)
+	}
+}
+
+func TestReadWholeCorpus(t *testing.T) {
+	files := testcorpus.Files(t)
+	for _, f := range files {
+		p := readFile(t, f)
+		if len(p.Statements) == 0 {
+			t.Errorf("%s: no statement", f)
+		}
+		checkTree(t, f, p)
+	}
+	t.Logf("%d files read", len(files))
+}
+
+func TestPlanTypes(t *testing.T) {
+	files := corpusFiles(t)
+	if len(files) != 56 {
+		t.Fatalf("corpus has %d files, want 56", len(files))
+	}
+	withActual := 0
+	for _, f := range files {
+		for _, st := range readFile(t, f).Statements {
+			if st.Type == plan.PlanActual {
+				withActual++
+				break
+			}
+		}
+	}
+	if withActual != 21 {
+		t.Errorf("%d corpus files have an actual statement, want 21", withActual)
+	}
+}
+
+func TestStatementsWithoutRelOp(t *testing.T) {
+	cases := []struct{ path, kind, stype string }{
+		{testcorpus.Find(t, "StmtUseDb.sqlplan"), "StmtUseDb", ""},
+		{testcorpus.Path(t, "lab/capture/psp_dispatcher.sqlplan"), "StmtSimple", "MULTIPLE PLAN"},
+		{testcorpus.Find(t, "StmtCond.sqlplan"), "StmtCond", ""},
+	}
+	for _, c := range cases {
+		p := readFile(t, c.path)
+		found := false
+		for _, st := range p.Statements {
+			if st.Kind != c.kind || len(st.Nodes) != 0 {
+				continue
+			}
+			found = true
+			if st.Root() != nil {
+				t.Errorf("%s: statement %d has no nodes but Root() is not nil", c.path, st.Index)
+			}
+			if st.Type != plan.PlanEstimated && c.stype == "" {
+				t.Errorf("%s: statement %d without operators has type %q", c.path, st.Index, st.Type)
+			}
+		}
+		if !found {
+			t.Errorf("%s: no %s statement without operator tree", c.path, c.kind)
+		}
+	}
+}
+
+func TestQueryTimeStatsAbsent(t *testing.T) {
+	missing := 0
+	for _, f := range corpusFiles(t) {
+		for _, st := range readFile(t, f).Statements {
+			if st.Type != plan.PlanEstimated && st.ElapsedMs == nil {
+				missing++
+				if st.CPUMs != nil {
+					t.Errorf("%s: statement %d has CPU without elapsed", f, st.Index)
+				}
+			}
+		}
+	}
+	if missing != 26 {
+		t.Errorf("%d actual corpus statements without QueryTimeStats, want 26", missing)
+	}
+}
+
+func TestCursorOperations(t *testing.T) {
+	path := testcorpus.Find(t, "Keyset Cursor.sqlplan")
+	p := readFile(t, path)
+	checkTree(t, path, p)
+	var cursor *plan.Statement
+	var ops []*plan.Statement
+	for _, st := range p.Statements {
+		if st.Kind != "CursorOperation" {
+			continue
+		}
+		parent := p.Statements[st.ParentIndex]
+		if parent.Kind != "StmtCursor" {
+			t.Fatalf("CursorOperation %d has parent kind %q", st.Index, parent.Kind)
+		}
+		if cursor != nil && cursor != parent {
+			t.Fatalf("operations under two cursor statements")
+		}
+		cursor = parent
+		ops = append(ops, st)
+	}
+	if cursor == nil {
+		t.Fatal("no CursorOperation statement")
+	}
+	if len(cursor.Nodes) != 0 {
+		t.Errorf("the StmtCursor statement has %d nodes, want 0", len(cursor.Nodes))
+	}
+	if len(ops) != 2 || ops[0].Text != "PopulateQuery" || ops[1].Text != "FetchQuery" {
+		t.Fatalf("operations = %d, want PopulateQuery then FetchQuery", len(ops))
+	}
+	for _, op := range ops {
+		if len(op.Nodes) == 0 {
+			t.Errorf("%s has no nodes", op.Text)
+		}
+	}
+}
+
+func TestIdentifiers(t *testing.T) {
+	some := func(path string, ok func(*plan.Statement) bool) bool {
+		for _, st := range readFile(t, path).Statements {
+			if ok(st) {
+				return true
+			}
+		}
+		return false
+	}
+	if !some(testcorpus.Path(t, "lab/panel1/row_par16.sqlplan"), func(st *plan.Statement) bool {
+		return st.QueryHash != "" && st.StatementSqlHandle != ""
+	}) {
+		t.Error("row_par16: no statement with QueryHash and StatementSqlHandle")
+	}
+	if !some(testcorpus.Path(t, "lab/panel2/match_1.sqlplan"), func(st *plan.Statement) bool {
+		return st.ParameterizationType == "2" && st.AutoParameterized
+	}) {
+		t.Error("match_1: no auto-parameterized statement of type 2")
+	}
+	if !some(testcorpus.Path(t, "lab/panel2/match_2.sqlplan"), func(st *plan.Statement) bool {
+		return st.ParameterizationType == "0" && !st.AutoParameterized
+	}) {
+		t.Error("match_2: no statement of type 0 that is not auto-parameterized")
+	}
+	p := readFile(t, testcorpus.Path(t, "lab/capture/batch_comments.sqlplan"))
+	var st1 *plan.Statement
+	for _, st := range p.Statements {
+		if st.ID == 1 {
+			st1 = st
+		}
+	}
+	if st1 == nil {
+		t.Fatal("batch_comments: no statement 1")
+	}
+	if st1.Type != plan.PlanEstimated || st1.ParameterizationType != "" || st1.ParameterizedText == "" || !st1.AutoParameterized {
+		t.Errorf("batch_comments statement 1: type %q, parameterization %q, parameterized text %q, auto %v",
+			st1.Type, st1.ParameterizationType, st1.ParameterizedText, st1.AutoParameterized)
+	}
+}
+
+func TestTruncationFlag(t *testing.T) {
+	p := readFile(t, testcorpus.Path(t, "lab/panel1/long_statement.sqlplan"))
+	truncated := 0
+	for _, st := range p.Statements {
+		if st.TextTruncated {
+			truncated++
+			t.Logf("long_statement: statement %d, %d characters", st.Index, utf8.RuneCountInString(st.Text))
+		}
+	}
+	if truncated == 0 {
+		t.Error("long_statement: no truncated statement")
+	}
+	p = readFile(t, testcorpus.Path(t, "lab/panel1/txt_est.xml"))
+	if len(p.Statements) == 0 {
+		t.Fatal("txt_est: no statement")
+	}
+	for _, st := range p.Statements {
+		if st.TextTruncated {
+			t.Errorf("txt_est: statement %d (%d characters) is marked truncated", st.Index, utf8.RuneCountInString(st.Text))
+		}
+	}
+}
+
+func TestThreadCounters(t *testing.T) {
+	p := readFile(t, testcorpus.Path(t, "lab/panel1/row_par16.sqlplan"))
+	var n *plan.Node
+	for _, st := range p.Statements {
+		if x := st.Node(11); x != nil {
+			n = x
+		}
+	}
+	if n == nil {
+		t.Fatal("row_par16: no node 11")
+	}
+	if len(n.Threads) != 17 {
+		t.Fatalf("node 11 has %d thread entries, want 17", len(n.Threads))
+	}
+	for _, th := range n.Threads {
+		if th.Thread == 14 {
+			if th.Rows != 1440000 {
+				t.Errorf("node 11 thread 14: Rows = %v, want 1440000", th.Rows)
+			}
+			return
+		}
+	}
+	t.Error("node 11 has no thread 14")
+}

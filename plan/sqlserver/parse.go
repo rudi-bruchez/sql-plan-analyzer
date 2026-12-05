@@ -1,0 +1,594 @@
+package sqlserver
+
+import (
+	"bytes"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
+)
+
+// ErrNotShowplan is wrapped by Read when the document's root element is not
+// ShowPlanXML, or when the input holds no XML element at all.
+var ErrNotShowplan = errors.New("not a SQL Server showplan")
+
+// truncatedLength is the StatementText length from which a statement is
+// probably truncated by SQL Server (spec 9.8, measured on 2022 CU26).
+const truncatedLength = 3999
+
+// Read reads one showplan file. It reads at most MaxPlanBytes+1 bytes and
+// refuses a larger input.
+func Read(r io.Reader, source string) (*plan.Plan, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, MaxPlanBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", source, err)
+	}
+	if len(raw) > MaxPlanBytes {
+		return nil, fmt.Errorf("%s: plan file over the 64 MiB limit (more than %d bytes), refused", source, MaxPlanBytes)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, fmt.Errorf("%s: empty file", source)
+	}
+	text, err := Decode(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", source, err)
+	}
+	root, err := parseTree(text)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", source, err)
+	}
+	b := &builder{p: &plan.Plan{Engine: plan.EngineSQLServer, Source: source, Statements: []*plan.Statement{}}}
+	for _, seq := range root.all("BatchSequence") {
+		for _, batch := range seq.all("Batch") {
+			for _, stmts := range batch.all("Statements") {
+				b.statements(stmts, -1)
+			}
+		}
+	}
+	return b.p, nil
+}
+
+// elem is one XML element: its local name, attributes and child elements.
+// Showplan has dozens of operator elements with varying attributes, and every
+// attribute must be kept (9.5), so the document is read into this generic
+// tree and mapped to the model by name.
+type elem struct {
+	name  string
+	attrs []xml.Attr
+	kids  []*elem
+}
+
+func (e *elem) attr(name string) (string, bool) {
+	for _, a := range e.attrs {
+		if a.Name.Local == name {
+			return a.Value, true
+		}
+	}
+	return "", false
+}
+
+func (e *elem) str(name string) string {
+	v, _ := e.attr(name)
+	return v
+}
+
+func (e *elem) num(name string) float64 {
+	v, _ := e.attr(name)
+	f, _ := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	return f
+}
+
+func (e *elem) numPtr(name string) *float64 {
+	v, ok := e.attr(name)
+	if !ok {
+		return nil
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if err != nil {
+		return nil
+	}
+	return &f
+}
+
+func (e *elem) flag(name string) bool {
+	v := e.str(name)
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func (e *elem) child(name string) *elem {
+	if e == nil {
+		return nil
+	}
+	for _, k := range e.kids {
+		if k.name == name {
+			return k
+		}
+	}
+	return nil
+}
+
+func (e *elem) all(name string) []*elem {
+	if e == nil {
+		return nil
+	}
+	var out []*elem
+	for _, k := range e.kids {
+		if k.name == name {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// parseTree reads the XML into an elem tree. It fails with ErrNotShowplan
+// when the root element is not ShowPlanXML or there is no element.
+func parseTree(text []byte) (*elem, error) {
+	dec := xml.NewDecoder(bytes.NewReader(text))
+	var stack []*elem
+	var root *elem
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			if root == nil {
+				return nil, fmt.Errorf("%w: no XML element", ErrNotShowplan)
+			}
+			return nil, fmt.Errorf("unexpected end of the XML document")
+		}
+		if err != nil {
+			if root == nil {
+				return nil, fmt.Errorf("%w: %v", ErrNotShowplan, err)
+			}
+			return nil, fmt.Errorf("invalid XML: %w", err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			e := &elem{name: t.Name.Local, attrs: t.Copy().Attr}
+			if root == nil {
+				if e.name != "ShowPlanXML" {
+					return nil, fmt.Errorf("%w: root element is %s", ErrNotShowplan, e.name)
+				}
+				root = e
+			} else {
+				parent := stack[len(stack)-1]
+				parent.kids = append(parent.kids, e)
+			}
+			stack = append(stack, e)
+		case xml.EndElement:
+			stack = stack[:len(stack)-1]
+			if len(stack) == 0 {
+				return root, nil
+			}
+		}
+	}
+}
+
+type builder struct {
+	p *plan.Plan
+	// runtime and times record, while a statement's nodes are read, whether
+	// some node had RunTimeInformation and some thread had ActualElapsedms.
+	runtime, times bool
+}
+
+// statements reads the statement elements of a Statements element.
+func (b *builder) statements(stmts *elem, parent int) {
+	for _, c := range stmts.kids {
+		if !strings.HasPrefix(c.name, "Stmt") {
+			continue
+		}
+		st := b.statement(c, c.name, parent)
+		switch c.name {
+		case "StmtCond":
+			b.queryPlan(st, c.child("Condition").child("QueryPlan"))
+			for _, branch := range []string{"Then", "Else"} {
+				for _, s := range c.child(branch).all("Statements") {
+					b.statements(s, st.Index)
+				}
+			}
+		case "StmtCursor":
+			// The cursor statement has no operator tree; each operation of
+			// its cursor plan is a statement of its own under it.
+			for _, cp := range c.all("CursorPlan") {
+				for _, op := range cp.all("Operation") {
+					os := b.statement(c, "CursorOperation", st.Index)
+					os.Text = op.str("OperationType")
+					os.TextTruncated = false
+					b.queryPlan(os, op.child("QueryPlan"))
+				}
+			}
+		default:
+			b.queryPlan(st, c.child("QueryPlan"))
+			// Nested calls: statements of a procedure or function called by this one.
+			for _, k := range c.kids {
+				if k.name == "StoredProc" || k.name == "UDF" {
+					for _, s := range k.all("Statements") {
+						b.statements(s, st.Index)
+					}
+				}
+			}
+		}
+	}
+}
+
+// statement appends a statement read from the attributes of el.
+func (b *builder) statement(el *elem, kind string, parent int) *plan.Statement {
+	st := plan.NewStatement()
+	st.Index = len(b.p.Statements)
+	st.ParentIndex = parent
+	st.Kind = kind
+	st.ID = int(el.num("StatementId"))
+	st.Text = el.str("StatementText")
+	st.TextTruncated = utf8.RuneCountInString(st.Text) >= truncatedLength
+	st.TextSource = "plan"
+	st.Type = plan.PlanEstimated
+	st.EstimatedCost = el.num("StatementSubTreeCost")
+	st.QueryHash = el.str("QueryHash")
+	st.QueryPlanHash = el.str("QueryPlanHash")
+	st.StatementSqlHandle = el.str("StatementSqlHandle")
+	st.ParentObjectID = el.str("ParentObjectId")
+	st.DatabaseContextSettingsID = el.str("DatabaseContextSettingsId")
+	st.ParameterizationType = el.str("StatementParameterizationType")
+	st.ParameterizedText = el.str("ParameterizedText")
+	// Measured in Task 0: an actual plan writes type 2 for an
+	// auto-parameterized statement; an estimated plan writes no type and
+	// gives the statement a ParameterizedText instead.
+	_, hasType := el.attr("StatementParameterizationType")
+	st.AutoParameterized = st.ParameterizationType == "2" || (!hasType && st.ParameterizedText != "")
+	b.p.Statements = append(b.p.Statements, st)
+	return st
+}
+
+// queryPlan reads a QueryPlan element (nil allowed) into the statement: its
+// statement-level values and its operator tree, then the plan type.
+func (b *builder) queryPlan(st *plan.Statement, qp *elem) {
+	if qp == nil {
+		return
+	}
+	st.DOP = int(qp.num("DegreeOfParallelism"))
+	if qts := qp.child("QueryTimeStats"); qts != nil {
+		st.ElapsedMs = qts.numPtr("ElapsedTime")
+		st.CPUMs = qts.numPtr("CpuTime")
+		st.UdfElapsedMs = qts.numPtr("UdfElapsedTime")
+		st.UdfCPUMs = qts.numPtr("UdfCpuTime")
+	}
+	if mg := qp.child("MemoryGrantInfo"); mg != nil {
+		// Attribute names measured on the corpus and lab plans: the grant
+		// wait is GrantWaitTime (ms) and the feedback flag is the text of
+		// IsMemoryGrantFeedbackAdjusted ("No: First Execution" and the like).
+		st.Memory = &plan.MemoryGrant{
+			SerialRequiredMemory: mg.numPtr("SerialRequiredMemory"),
+			SerialDesiredMemory:  mg.numPtr("SerialDesiredMemory"),
+			RequiredMemory:       mg.numPtr("RequiredMemory"),
+			DesiredMemory:        mg.numPtr("DesiredMemory"),
+			RequestedMemory:      mg.numPtr("RequestedMemory"),
+			GrantedMemory:        mg.numPtr("GrantedMemory"),
+			MaxUsedMemory:        mg.numPtr("MaxUsedMemory"),
+			MaxQueryMemory:       mg.numPtr("MaxQueryMemory"),
+			GrantWaitTimeMs:      mg.numPtr("GrantWaitTime"),
+			LastRequestedMemory:  mg.numPtr("LastRequestedMemory"),
+			FeedbackAdjusted:     mg.str("IsMemoryGrantFeedbackAdjusted"),
+		}
+	}
+	st.Warnings = append(st.Warnings, readWarnings(qp.child("Warnings"), -1)...)
+	b.runtime, b.times = false, false
+	if root := qp.child("RelOp"); root != nil {
+		b.relOp(st, root, nil)
+	}
+	switch {
+	case b.times:
+		st.Type = plan.PlanActual
+	case b.runtime:
+		st.Type = plan.PlanActualNoTimes
+	default:
+		st.Type = plan.PlanEstimated
+	}
+}
+
+// RelOp attributes mapped to typed Node fields; the others are kept in group Other.
+var relOpMapped = map[string]bool{
+	"NodeId": true, "PhysicalOp": true, "LogicalOp": true, "EstimatedExecutionMode": true,
+	"Parallel": true, "EstimateRows": true, "EstimateRebinds": true, "EstimateRewinds": true,
+	"AvgRowSize": true, "TableCardinality": true, "EstimateRowsWithoutRowGoal": true,
+	"EstimatedTotalSubtreeCost": true,
+}
+
+// Operator element attributes mapped to typed Node fields.
+var opMapped = map[string]bool{"Lookup": true}
+
+// RunTimeCountersPerThread attributes mapped to ThreadCounters fields.
+var threadMapped = map[string]bool{
+	"Thread": true, "ActualRows": true, "ActualExecutions": true, "ActualElapsedms": true,
+	"ActualCPUms": true, "ActualLogicalReads": true, "ActualPhysicalReads": true,
+	"ActualReadAheads": true, "ActualLobLogicalReads": true, "ActualRowsRead": true,
+	"SegmentReads": true, "SegmentSkips": true, "ActualExecutionMode": true,
+}
+
+// Children of a RelOp that are not its operator element.
+var relOpNonOperator = map[string]bool{
+	"OutputList": true, "Warnings": true, "MemoryFractions": true, "RunTimeInformation": true,
+	"RunTimePartitionSummary": true, "InternalInfo": true,
+}
+
+const groupOther = "Other"
+
+// relOp appends the node of el and, in pre-order, its descendants.
+func (b *builder) relOp(st *plan.Statement, el *elem, parent *plan.Node) {
+	n := plan.NewNode()
+	n.ID = int(el.num("NodeId"))
+	n.PhysicalOp = el.str("PhysicalOp")
+	n.LogicalOp = el.str("LogicalOp")
+	n.EstimatedMode = el.str("EstimatedExecutionMode")
+	n.Parallel = el.flag("Parallel")
+	n.Exchange = n.PhysicalOp == "Parallelism"
+	n.EstRows = el.num("EstimateRows")
+	n.EstRebinds = el.num("EstimateRebinds")
+	n.EstRewinds = el.num("EstimateRewinds")
+	n.AvgRowSize = el.num("AvgRowSize")
+	n.TableCardinality = el.num("TableCardinality")
+	n.EstRowsWithoutRowGoal = el.numPtr("EstimateRowsWithoutRowGoal")
+	n.SubtreeCost = el.num("EstimatedTotalSubtreeCost")
+	for _, a := range el.attrs {
+		if !relOpMapped[a.Name.Local] {
+			n.Attributes = append(n.Attributes, plan.Attribute{Name: a.Name.Local, Value: a.Value, Group: groupOther})
+		}
+	}
+	if parent != nil {
+		n.ParentID = parent.ID
+		n.Parent = parent
+		parent.ChildIDs = append(parent.ChildIDs, n.ID)
+		parent.Children = append(parent.Children, n)
+	}
+	st.Nodes = append(st.Nodes, n)
+
+	var op *elem
+	for _, k := range el.kids {
+		switch {
+		case k.name == "RunTimeInformation":
+			b.runtime = true
+			b.threads(n, k)
+		case k.name == "Warnings":
+			n.Warnings = append(n.Warnings, readWarnings(k, n.ID)...)
+		case op == nil && k.name != "RelOp" && !relOpNonOperator[k.name]:
+			op = k
+		}
+	}
+	if op != nil {
+		b.operator(n, op)
+	}
+	for _, c := range childRelOps(el) {
+		b.relOp(st, c, n)
+	}
+}
+
+// operator reads the operator element of a RelOp (IndexScan, Hash, ...).
+func (b *builder) operator(n *plan.Node, op *elem) {
+	n.Lookup = op.flag("Lookup")
+	for _, a := range op.attrs {
+		if !opMapped[a.Name.Local] {
+			n.Attributes = append(n.Attributes, plan.Attribute{Name: op.name + "." + a.Name.Local, Value: a.Value, Group: groupOther})
+		}
+	}
+	if obj := op.child("Object"); obj != nil {
+		var parts []string
+		for _, k := range []string{"Database", "Schema", "Table"} {
+			if v := obj.str(k); v != "" {
+				parts = append(parts, v)
+			}
+		}
+		n.Object = strings.Join(parts, ".")
+		n.Index = obj.str("Index")
+		n.Alias = obj.str("Alias")
+	}
+	for _, k := range op.kids {
+		switch k.name {
+		case "SeekPredicates":
+			if raw := seekPredicates(k); raw != "" {
+				n.Predicates = append(n.Predicates, plan.Predicate{Kind: "seek", Raw: raw})
+			}
+		case "Predicate", "Residual":
+			if raw := scalarString(k); raw != "" {
+				n.Predicates = append(n.Predicates, plan.Predicate{Kind: "residual", Raw: raw})
+			}
+		case "ProbeResidual":
+			if raw := scalarString(k); raw != "" {
+				n.Predicates = append(n.Predicates, plan.Predicate{Kind: "probeResidual", Raw: raw})
+			}
+		case "HashKeysBuild", "HashKeysProbe", "OuterReferences":
+			kind := map[string]string{"HashKeysBuild": "hashKeysBuild", "HashKeysProbe": "hashKeysProbe", "OuterReferences": "outerReferences"}[k.name]
+			if raw := columnList(k); raw != "" {
+				n.Predicates = append(n.Predicates, plan.Predicate{Kind: kind, Raw: raw})
+			}
+		}
+	}
+}
+
+// threads reads the RunTimeCountersPerThread of a RunTimeInformation element.
+func (b *builder) threads(n *plan.Node, rti *elem) {
+	sums := map[string]**float64{
+		"ActualLogicalReads":    &n.LogicalReads,
+		"ActualPhysicalReads":   &n.PhysicalReads,
+		"ActualReadAheads":      &n.ReadAheadReads,
+		"ActualLobLogicalReads": &n.LobLogicalReads,
+		"ActualRowsRead":        &n.RowsRead,
+		"SegmentReads":          &n.SegmentReads,
+		"SegmentSkips":          &n.SegmentSkips,
+	}
+	for _, t := range rti.all("RunTimeCountersPerThread") {
+		tc := plan.ThreadCounters{
+			Thread:          int(t.num("Thread")),
+			Rows:            t.num("ActualRows"),
+			Executions:      t.num("ActualExecutions"),
+			ElapsedMs:       t.numPtr("ActualElapsedms"),
+			CPUMs:           t.numPtr("ActualCPUms"),
+			LogicalReads:    t.numPtr("ActualLogicalReads"),
+			PhysicalReads:   t.numPtr("ActualPhysicalReads"),
+			ReadAheadReads:  t.numPtr("ActualReadAheads"),
+			LobLogicalReads: t.numPtr("ActualLobLogicalReads"),
+			RowsRead:        t.numPtr("ActualRowsRead"),
+			SegmentReads:    t.numPtr("SegmentReads"),
+			SegmentSkips:    t.numPtr("SegmentSkips"),
+			Mode:            t.str("ActualExecutionMode"),
+		}
+		if tc.ElapsedMs != nil {
+			b.times = true
+		}
+		if n.ActualMode == "" {
+			n.ActualMode = tc.Mode
+		}
+		for name, dst := range sums {
+			if v := t.numPtr(name); v != nil {
+				if *dst == nil {
+					*dst = new(float64)
+				}
+				**dst += *v
+			}
+		}
+		for _, a := range t.attrs {
+			if !threadMapped[a.Name.Local] {
+				n.Attributes = append(n.Attributes, plan.Attribute{
+					Name:  fmt.Sprintf("RunTimeCountersPerThread[%d].%s", tc.Thread, a.Name.Local),
+					Value: a.Value,
+					Group: groupOther,
+				})
+			}
+		}
+		n.Threads = append(n.Threads, tc)
+	}
+}
+
+// childRelOps returns the RelOp elements nested in el without crossing
+// another RelOp, as extract.py child_relops does: RelOps sit inside operator
+// elements (NestedLoops, Hash, ...) and inside scalar subqueries.
+func childRelOps(el *elem) []*elem {
+	var out []*elem
+	var walk func(*elem)
+	walk = func(e *elem) {
+		for _, k := range e.kids {
+			if k.name == "RelOp" {
+				out = append(out, k)
+			} else {
+				walk(k)
+			}
+		}
+	}
+	walk(el)
+	return out
+}
+
+// readWarnings turns a Warnings element into warnings: one per attribute
+// (NoJoinPredicate="true") and one per child element (SpillToTempDb, ...),
+// the message giving the element's attributes as written.
+func readWarnings(w *elem, nodeID int) []plan.Warning {
+	if w == nil {
+		return nil
+	}
+	var out []plan.Warning
+	for _, a := range w.attrs {
+		out = append(out, plan.Warning{Kind: a.Name.Local, Message: a.Name.Local + "=" + a.Value, NodeID: nodeID})
+	}
+	for _, k := range w.kids {
+		var parts []string
+		for _, a := range k.attrs {
+			parts = append(parts, a.Name.Local+"="+a.Value)
+		}
+		out = append(out, plan.Warning{Kind: k.name, Message: strings.Join(parts, ", "), NodeID: nodeID})
+	}
+	return out
+}
+
+// scalarString returns the ScalarString of the ScalarOperator under el.
+func scalarString(el *elem) string {
+	if so := el.child("ScalarOperator"); so != nil {
+		return so.str("ScalarString")
+	}
+	return ""
+}
+
+// columnRef formats a ColumnReference as SSMS does:
+// [db].[schema].[table].[column], followed by "as [alias].[column]" when the
+// reference has an alias.
+func columnRef(c *elem) string {
+	col := c.str("Column")
+	if col != "" && !strings.HasPrefix(col, "[") {
+		col = "[" + col + "]"
+	}
+	var parts []string
+	for _, k := range []string{"Database", "Schema", "Table"} {
+		if v := c.str(k); v != "" {
+			parts = append(parts, v)
+		}
+	}
+	parts = append(parts, col)
+	s := strings.Join(parts, ".")
+	if alias := c.str("Alias"); alias != "" {
+		s += " as " + alias + "." + col
+	}
+	return s
+}
+
+func columnList(el *elem) string {
+	var cols []string
+	for _, c := range el.all("ColumnReference") {
+		cols = append(cols, columnRef(c))
+	}
+	return strings.Join(cols, ", ")
+}
+
+var scanOps = map[string]string{"EQ": "=", "GE": ">=", "GT": ">", "LE": "<=", "LT": "<", "NE": "<>"}
+
+// seekPredicates formats a SeekPredicates element as SSMS shows it:
+// Seek Keys[1]: Prefix: col = Scalar Operator(expr), Start: ...
+func seekPredicates(sp *elem) string {
+	var keys []string
+	var collect func(*elem)
+	collect = func(e *elem) {
+		var ranges []string
+		for _, part := range e.kids {
+			rc, rx := part.child("RangeColumns"), part.child("RangeExpressions")
+			if rc == nil {
+				continue
+			}
+			var cols, exprs []string
+			for _, c := range rc.all("ColumnReference") {
+				cols = append(cols, columnRef(c))
+			}
+			if rx != nil {
+				for _, so := range rx.all("ScalarOperator") {
+					exprs = append(exprs, "Scalar Operator("+so.str("ScalarString")+")")
+				}
+			}
+			op := part.str("ScanType")
+			if s, ok := scanOps[op]; ok {
+				op = s
+			}
+			var terms []string
+			for i, c := range cols {
+				t := c + " " + op
+				if i < len(exprs) {
+					t += " " + exprs[i]
+				}
+				terms = append(terms, t)
+			}
+			label := part.name
+			if label == "StartRange" {
+				label = "Start"
+			} else if label == "EndRange" {
+				label = "End"
+			}
+			ranges = append(ranges, label+": "+strings.Join(terms, ", "))
+		}
+		if len(ranges) > 0 {
+			keys = append(keys, fmt.Sprintf("Seek Keys[%d]: %s", len(keys)+1, strings.Join(ranges, ", ")))
+			return
+		}
+		for _, k := range e.kids {
+			collect(k)
+		}
+	}
+	collect(sp)
+	return strings.Join(keys, ", ")
+}
