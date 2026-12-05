@@ -21,3 +21,6 @@
 *.ico binary
 *.jpg binary
 *.gif binary
+*.txt text eol=lf
+*.tsv text eol=lf
+*.py text eol=lf
