@@ -4,6 +4,34 @@
 
 export type Dir = 'asc' | 'desc';
 
+/** How a grid cell is written; the numeric formats are right-aligned with a bar. */
+export type Format = 'text' | 'id' | 'ms' | 'count' | 'bytes' | 'share' | 'factor' | 'cost' | 'number' | 'flag';
+
+/**
+ * What the grid needs of a row: a key, and the node it selects (null for
+ * none). The other fields are Top Operations' and Plan Tree's.
+ */
+export interface GridRow {
+  key: string;
+  nodeId: number | null;
+  /** Top Operations: only operator and segment rows follow the selected node. */
+  kind?: string;
+  folded?: number[];
+  depth?: number;
+  hasChildren?: boolean;
+}
+
+export interface GridColumn<R> {
+  key: keyof R & string;
+  label: string;
+  format: Format;
+  /** An estimate (the header says so) rather than a measurement. */
+  estimate?: boolean;
+  title?: string;
+  /** The cell is emphasized when it has a value (an index used, a lookup). */
+  emphasis?: boolean;
+}
+
 type Cell = unknown;
 
 function absent(v: Cell): boolean {

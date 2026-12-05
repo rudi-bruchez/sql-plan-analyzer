@@ -102,6 +102,15 @@ describe('batchOverview', () => {
     elapsedShare: elapsedMs === null ? null : elapsedMs / 60,
     waits,
     warnings: [],
+    textStart: -1,
+    textEnd: -1,
+    planText: '',
+    textTruncated: false,
+    textSource: 'plan',
+    queryHash: '',
+    statementSqlHandle: '',
+    parentObjectId: '',
+    databaseContextSettingsId: '',
   });
   // The totals are the server's (internal/server batchTotals, TestBatchTotals):
   // the page shows them as sent.
@@ -109,6 +118,7 @@ describe('batchOverview', () => {
     id: '1',
     name: 'batch',
     engine: 'sqlserver',
+    textSource: 'plan',
     statements: [
       s(0, 10, [{ type: 'CXPACKET', timeMs: 4, count: 2 }]),
       s(1, 30, [{ type: 'PAGEIOLATCH_SH', timeMs: 5, count: 1 }]),

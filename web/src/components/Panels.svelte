@@ -7,6 +7,16 @@
   import PlanTree from '../tabs/PlanTree.svelte';
   import TopOperations from '../tabs/TopOperations.svelte';
   import Overview from '../tabs/Overview.svelte';
+  import QueryColumns from '../tabs/QueryColumns.svelte';
+  import Joins from '../tabs/Joins.svelte';
+  import Parameters from '../tabs/Parameters.svelte';
+  import Expressions from '../tabs/Expressions.svelte';
+  import TableIO from '../tabs/TableIO.svelte';
+  import MissingIndexes from '../tabs/MissingIndexes.svelte';
+  import Analysis from '../tabs/Analysis.svelte';
+  import Text from '../tabs/Text.svelte';
+  import Xml from '../tabs/Xml.svelte';
+  import { tabsWithContent } from '../lib/tabRows';
   import Properties from './Properties.svelte';
   import { dragSize } from '../lib/resize';
   import { activeTab, pinnedNodeIds, selectedNodeId, setSetting, settings, statement } from '../lib/stores';
@@ -36,6 +46,13 @@
   const propsWidth = $derived(sizes.properties ?? DEFAULT_PROPS_WIDTH);
 
   const st = $derived($statement?.statement ?? null);
+  // A tab without content for this statement is hidden (spec 9.7); when the
+  // active one is hidden, the Overview takes its place.
+  const withContent = $derived(tabsWithContent(st));
+  const shownTabs = $derived(TABS.filter((t) => withContent.has(t)));
+  $effect(() => {
+    if (st && !withContent.has($activeTab)) activeTab.set('Overview');
+  });
   const selected = $derived(st && $selectedNodeId !== null ? st.nodes.find((n) => n.id === $selectedNodeId) ?? null : null);
   // Pinned panels stay on their node; the selected node gets its own panel
   // unless it is pinned already.
@@ -125,7 +142,7 @@
         {collapsed.tabs ? (side ? '◂' : '▴') : side ? '▸' : '▾'}
       </button>
       {#if !collapsed.tabs}
-        {#each TABS as t (t)}
+        {#each shownTabs as t (t)}
           <button type="button" role="tab" class="tab" class:active={t === $activeTab} aria-selected={t === $activeTab} onclick={() => activeTab.set(t)}>
             {t === 'Top Ops' && st && st.type !== 'actual' ? 'Top Ops (estimated)' : t}
           </button>
@@ -139,8 +156,24 @@
         <div class="body"><TopOperations /></div>
       {:else if $activeTab === 'Plan Tree'}
         <div class="body"><PlanTree /></div>
-      {:else}
-        <div class="body placeholder">{$activeTab}</div>
+      {:else if $activeTab === 'Columns'}
+        <div class="body"><QueryColumns /></div>
+      {:else if $activeTab === 'Joins'}
+        <div class="body"><Joins /></div>
+      {:else if $activeTab === 'Params'}
+        <div class="body"><Parameters /></div>
+      {:else if $activeTab === 'Expressions'}
+        <div class="body"><Expressions /></div>
+      {:else if $activeTab === 'Table I/O'}
+        <div class="body"><TableIO /></div>
+      {:else if $activeTab === 'Missing indexes'}
+        <div class="body"><MissingIndexes /></div>
+      {:else if $activeTab === 'Analysis'}
+        <div class="body"><Analysis /></div>
+      {:else if $activeTab === 'Text'}
+        <div class="body"><Text /></div>
+      {:else if $activeTab === 'XML'}
+        <div class="body"><Xml /></div>
       {/if}
     {/if}
   </section>

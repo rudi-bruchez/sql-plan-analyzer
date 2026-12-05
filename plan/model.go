@@ -40,13 +40,18 @@ type Plan struct {
 
 // Statement is one statement of a plan.
 type Statement struct {
-	Index                     int      `json:"index"`
-	ID                        int      `json:"id"`
-	ParentIndex               int      `json:"parentIndex"`
-	Kind                      string   `json:"kind"`
-	Text                      string   `json:"text"`
-	TextTruncated             bool     `json:"textTruncated"`
-	TextSource                string   `json:"textSource"`
+	Index         int    `json:"index"`
+	ID            int    `json:"id"`
+	ParentIndex   int    `json:"parentIndex"`
+	Kind          string `json:"kind"`
+	Text          string `json:"text"`
+	TextTruncated bool   `json:"textTruncated"`
+	TextSource    string `json:"textSource"`
+	// TextOffset is the byte offset of Text in the plan's CompanionText
+	// when TextSource is "companion" (spec 9.8), so that the text window
+	// can mark the statement in the batch. Not part of the JSON: the server
+	// answers it as a position in the batch text it sends.
+	TextOffset                int      `json:"-"`
 	Type                      PlanType `json:"type"`
 	ElapsedMs                 *float64 `json:"elapsedMs"`
 	CPUMs                     *float64 `json:"cpuMs"`

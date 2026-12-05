@@ -77,6 +77,7 @@ func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult {
 	for i, h := range hits {
 		if !h.truncated {
 			h.st.Text = sqlText[c.pos[h.start]:c.end[h.end-1]]
+			h.st.TextOffset = c.pos[h.start]
 			h.st.TextSource = "companion"
 			continue
 		}
@@ -92,6 +93,7 @@ func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult {
 			}
 		}
 		h.st.Text = sqlText[c.pos[h.start]:c.end[stop-1]]
+		h.st.TextOffset = c.pos[h.start]
 		h.st.TextSource = "companion"
 		h.st.TextTruncated = false
 	}

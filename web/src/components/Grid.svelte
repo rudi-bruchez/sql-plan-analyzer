@@ -1,5 +1,5 @@
-<script lang="ts">
-  // A grid of Top Operations or Plan Tree (spec 9.7): sortable on every
+<script lang="ts" generics="R extends GridRow">
+  // A grid of every tabular tab (spec 9.7): sortable on every
   // column (click the header, again to reverse), a filter per column (text,
   // or a comparison such as ">100"), a column chooser over every attribute,
   // copy of the active cell, the selected row or the whole grid as
@@ -10,15 +10,25 @@
   import { untrack } from 'svelte';
   import { bytes, count, ms, num, share } from '../lib/format';
   import { factor } from '../lib/diagram';
-  import { barPercent, cellText, copyText, filterProblem, toTSV, type Dir } from '../lib/grid';
+  import {
+    barPercent,
+    cellText,
+    copyText,
+    filterProblem,
+    toTSV,
+    type Dir,
+    type GridColumn,
+    type GridRow,
+  } from '../lib/grid';
   import { selectedNodeId, setSetting, settings } from '../lib/stores';
-  import type { Column, Row } from '../lib/topops';
+
+  type Column = GridColumn<R>;
   import ColumnChooser from './ColumnChooser.svelte';
 
   interface Props {
     /** The key of the visible columns in the settings. */
     name: string;
-    rows: Row[];
+    rows: R[];
     columns: Column[];
     defaultColumns: string[];
     sortKey: string | null;
@@ -26,12 +36,12 @@
     filters: Record<string, string>;
     onsort: (key: string, dir: Dir) => void;
     onfilter: (filters: Record<string, string>) => void;
-    onselect: (row: Row) => void;
+    onselect: (row: R) => void;
     /** Plan Tree: indent the operator cell and show a fold toggle. */
     tree?: boolean;
     collapsed?: Set<number>;
     ontoggle?: (id: number) => void;
-    rowClass?: (row: Row) => string;
+    rowClass?: (row: R) => string;
     /** The selected row's key, when it differs from the selected node (wait and segment rows). */
     selectedKey?: string | null;
   }
@@ -63,7 +73,7 @@
     setSetting('columns', { ...($settings.columns ?? {}), [name]: keys });
   }
 
-  const NUMERIC = new Set(['ms', 'count', 'bytes', 'share', 'factor', 'cost']);
+  const NUMERIC = new Set(['ms', 'count', 'bytes', 'share', 'factor', 'cost', 'number']);
 
   // The largest value of each numeric column among the rows shown, for the
   // bars; the error factor is compared by its distance from 1 either way.
@@ -108,6 +118,7 @@
       case 'factor':
         return factor(v as number);
       case 'cost':
+      case 'number':
         return num(v as number);
       case 'flag':
         return v ? 'yes' : '';
@@ -121,9 +132,11 @@
     onsort(c.key, d);
   }
 
-  function selected(r: Row): boolean {
+  // Rows without a kind (the other tabs) follow the selected node too.
+  function selected(r: R): boolean {
     if (selectedKey !== null) return r.key === selectedKey;
-    return r.nodeId !== null && r.nodeId === $selectedNodeId && (r.kind === 'operator' || r.kind === 'segment');
+    const follows = r.kind === undefined || r.kind === 'operator' || r.kind === 'segment';
+    return r.nodeId !== null && r.nodeId === $selectedNodeId && follows;
   }
 
   // The active cell, for "Copy cell" and Ctrl+C.
@@ -158,7 +171,7 @@
     }
   }
 
-  function click(r: Row, c: Column) {
+  function click(r: R, c: Column) {
     active = { key: r.key, col: c.key };
     onselect(r);
   }
@@ -227,14 +240,15 @@
             class:extra={r.kind === 'unattributed' || r.kind === 'exchangeWait'}
           >
             {#each shown as c (c.key)}
-              {@const v = r[c.key]}
+              {@const v = r[c.key] as unknown}
               <td
                 class:num={NUMERIC.has(c.format)}
                 class:active={active?.key === r.key && active?.col === c.key}
+                class:emphasis={c.emphasis === true && v !== null && v !== undefined && v !== '' && v !== false}
                 onclick={() => click(r, c)}
               >
                 {#if tree && c.key === 'operator'}
-                  <span class="indent" style:padding-left="{r.depth * 1.1}rem">
+                  <span class="indent" style:padding-left="{(r.depth ?? 0) * 1.1}rem">
                     {#if r.hasChildren && r.nodeId !== null}
                       <button
                         type="button"
@@ -255,7 +269,7 @@
                   <span class="value">{show(c, v)}</span>
                 {:else}
                   {show(c, v)}
-                  {#if c.key === 'operator' && r.folded.length > 0}
+                  {#if c.key === 'operator' && r.folded && r.folded.length > 0}
                     <span class="muted" title="Folded under this segment: nodes {r.folded.join(', ')}"
                       >+{r.folded.length} folded</span
                     >
@@ -366,6 +380,10 @@
     text-align: right;
     font-variant-numeric: tabular-nums;
   }
+  td.emphasis {
+    font-weight: 600;
+    color: var(--accent);
+  }
   td.active {
     box-shadow: inset 0 0 0 1px var(--accent);
   }
@@ -394,6 +412,18 @@
   }
   tr.residual td {
     color: var(--warn);
+  }
+  tr.differs td {
+    color: var(--warn);
+  }
+  tr.severity-critical td:first-child {
+    box-shadow: inset 3px 0 0 var(--error);
+  }
+  tr.severity-warning td:first-child {
+    box-shadow: inset 3px 0 0 var(--warn);
+  }
+  tr.severity-info td:first-child {
+    box-shadow: inset 3px 0 0 var(--accent);
   }
   tr.lookup td:nth-child(2) {
     text-decoration: underline dotted;

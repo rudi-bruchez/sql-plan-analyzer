@@ -40,6 +40,21 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** Calls the API and returns the body as text. */
+export async function apiText(path: string): Promise<string> {
+  const res = await check(await fetch(path, withToken()));
+  return await res.text();
+}
+
+/**
+ * Opens the query text window of a plan (spec 9.8) in a new browser tab.
+ * The token travels in the URL, as for the events stream: the window's own
+ * token() reads it and removes it from its address bar.
+ */
+export function openTextWindow(id: string): void {
+  window.open('/text?t=' + token() + '&plan=' + id, '_blank', 'noopener');
+}
+
 /** Fetches path with the token and offers the body as a file download. */
 export async function download(path: string, filename: string): Promise<void> {
   const res = await check(await fetch(path, withToken()));

@@ -4,7 +4,7 @@
 // Go marked as listed, segment rows with folding (a display choice), and the
 // indented rows of the plan tree.
 
-import { filterRows, sortRows, type Dir } from './grid';
+import { filterRows, sortRows, type Dir, type GridColumn } from './grid';
 import type { Finding, Node, Statement } from './types';
 
 export type RowKind = 'operator' | 'unattributed' | 'exchangeWait' | 'segment';
@@ -410,16 +410,10 @@ export function residualScanIds(findings: Finding[]): Set<number> {
   return new Set(findings.filter((f) => f.ruleId === 'residual-scan' && f.nodeId >= 0).map((f) => f.nodeId));
 }
 
-export type Format = 'text' | 'id' | 'ms' | 'count' | 'bytes' | 'share' | 'factor' | 'cost' | 'flag';
+export type { Format } from './grid';
 
-export interface Column {
-  key: keyof Row & string;
-  label: string;
-  format: Format;
-  /** An estimate (the header says so) rather than a measurement. */
-  estimate?: boolean;
-  title?: string;
-}
+/** A column of Top Operations and Plan Tree. */
+export type Column = GridColumn<Row>;
 
 /** Every column of Operators mode and Plan Tree: the attributes of spec 8.1. */
 export const OPERATOR_COLUMNS: Column[] = [

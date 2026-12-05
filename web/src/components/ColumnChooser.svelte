@@ -1,10 +1,8 @@
 <script lang="ts">
   // The column chooser of a grid (spec 9.7): every attribute of section 8.1
   // as a checkbox; the choice is saved in the settings, per grid.
-  import type { Column } from '../lib/topops';
-
   interface Props {
-    columns: Column[];
+    columns: { key: string; label: string; estimate?: boolean; title?: string }[];
     visible: string[];
     defaults: string[];
     onchange: (keys: string[]) => void;

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/layout"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
@@ -381,15 +383,33 @@ type StatementSummary struct {
 	ElapsedShare *float64       `json:"elapsedShare"`
 	Waits        []plan.Wait    `json:"waits"`
 	Warnings     []plan.Warning `json:"warnings"`
+	// TextStart and TextEnd locate the statement's text in the batch text
+	// of GET /api/v1/plans/{id}/text, in UTF-16 code units; -1 when it is
+	// not part of it (batchText). PlanText is then the statement's own text,
+	// so that the text window can still show it; empty otherwise.
+	TextStart     int    `json:"textStart"`
+	TextEnd       int    `json:"textEnd"`
+	PlanText      string `json:"planText"`
+	TextTruncated bool   `json:"textTruncated"`
+	TextSource    string `json:"textSource"`
+	// The attributes that identify the text elsewhere (spec 9.8), each
+	// empty when the plan does not have it.
+	QueryHash                 string `json:"queryHash"`
+	StatementSqlHandle        string `json:"statementSqlHandle"`
+	ParentObjectID            string `json:"parentObjectId"`
+	DatabaseContextSettingsID string `json:"databaseContextSettingsId"`
 }
 
 // PlanSummary is the plan header and its statements, with the batch
 // totals the Overview shows when the root of the statements tree is
 // selected (spec 9.6).
 type PlanSummary struct {
-	ID         string             `json:"id"`
-	Name       string             `json:"name"`
-	Engine     plan.Engine        `json:"engine"`
+	ID     string      `json:"id"`
+	Name   string      `json:"name"`
+	Engine plan.Engine `json:"engine"`
+	// TextSource says where the batch text comes from: "companion" (the
+	// .sql file next to the plan) or "plan".
+	TextSource string             `json:"textSource"`
 	Statements []StatementSummary `json:"statements"`
 	// ElapsedMs and CPUMs sum the statements that have a measured time,
 	// null when none has (the plan list's rule).
@@ -471,6 +491,9 @@ func summarize(st *plan.Statement) StatementSummary {
 		FirstLine: firstLine(st.Text), Type: st.Type,
 		ElapsedMs: st.ElapsedMs, CPUMs: st.CPUMs, EstimatedCost: st.EstimatedCost,
 		OperationCount: len(st.Nodes), Waits: st.Waits,
+		TextTruncated: st.TextTruncated, TextSource: st.TextSource,
+		QueryHash: st.QueryHash, StatementSqlHandle: st.StatementSqlHandle,
+		ParentObjectID: st.ParentObjectID, DatabaseContextSettingsID: st.DatabaseContextSettingsID,
 	}
 	if sum.Waits == nil {
 		sum.Waits = []plan.Wait{}
@@ -502,10 +525,19 @@ func (s *Server) getPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ps := PlanSummary{ID: e.ID, Name: e.Name, Engine: e.Engine, Statements: make([]StatementSummary, len(e.Plan.Statements))}
+	ps.TextSource = "plan"
+	if e.Plan.CompanionText != "" {
+		ps.TextSource = "companion"
+	}
 	shares := costShares(e.Plan.Statements)
+	_, spans := batchText(e.Plan)
 	for i, st := range e.Plan.Statements {
 		ps.Statements[i] = summarize(st)
 		ps.Statements[i].EstimatedCostShare = shares[i]
+		ps.Statements[i].TextStart, ps.Statements[i].TextEnd = spans[i][0], spans[i][1]
+		if spans[i][0] < 0 {
+			ps.Statements[i].PlanText = st.Text
+		}
 	}
 	batchTotals(&ps)
 	writeJSON(w, http.StatusOK, ps)
@@ -600,7 +632,10 @@ func (s *Server) getStatement(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// getRaw sends the original file as a download, never rendered.
+// getRaw sends the original file as a download, never rendered. With
+// ?as=text it sends the plan as UTF-8 text for the XML tab instead: the
+// encoding is detected as the parser detects it (sqlserver.Decode), so that
+// a UTF-16 file reads the same in the tab as in the model.
 func (s *Server) getRaw(w http.ResponseWriter, r *http.Request) {
 	e, ok := s.reg.Get(r.PathValue("id"))
 	if !ok {
@@ -609,6 +644,20 @@ func (s *Server) getRaw(w http.ResponseWriter, r *http.Request) {
 	}
 	if e.Raw == nil {
 		http.Error(w, "plan not loaded", http.StatusConflict)
+		return
+	}
+	switch r.URL.Query().Get("as") {
+	case "":
+	case "text":
+		text := bytes.ToValidUTF8(e.Raw, []byte(string(utf8.RuneError)))
+		if e.Engine == plan.EngineSQLServer {
+			text, _ = sqlserver.Decode(e.Raw)
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Write(text)
+		return
+	default:
+		http.Error(w, "as: want text or nothing", http.StatusBadRequest)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -632,14 +681,7 @@ func (s *Server) getText(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	text := e.Plan.CompanionText
-	if text == "" {
-		parts := make([]string, 0, len(e.Plan.Statements))
-		for _, st := range e.Plan.Statements {
-			parts = append(parts, st.Text)
-		}
-		text = strings.Join(parts, "\n\n")
-	}
+	text, _ := batchText(e.Plan)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	io.WriteString(w, text)
 }

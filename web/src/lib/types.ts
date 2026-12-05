@@ -392,6 +392,18 @@ export interface StatementSummary {
   elapsedShare: number | null;
   waits: Wait[];
   warnings: Warning[];
+  /** Where the statement's text lies in the batch text of GET /text, in UTF-16 code units (JavaScript indexes); -1 when it is not in it (Go). */
+  textStart: number;
+  textEnd: number;
+  /** The statement's own text when it is not in the batch text (a statement the companion did not match); empty otherwise. */
+  planText: string;
+  textTruncated: boolean;
+  textSource: string;
+  /** The attributes that identify the text elsewhere (spec 9.8); empty when the plan lacks them. */
+  queryHash: string;
+  statementSqlHandle: string;
+  parentObjectId: string;
+  databaseContextSettingsId: string;
 }
 
 /** The batch totals are computed by the server (batchTotals); the page shows them. */
@@ -399,6 +411,8 @@ export interface PlanSummary {
   id: string;
   name: string;
   engine: Engine;
+  /** Where the batch text comes from: the companion .sql file, or the plan. */
+  textSource: 'companion' | 'plan';
   statements: StatementSummary[];
   elapsedMs: number | null;
   cpuMs: number | null;

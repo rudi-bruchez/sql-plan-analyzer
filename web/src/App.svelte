@@ -3,6 +3,7 @@
   // statements, the statement header, then the diagram, properties and tabs.
   import { onMount } from 'svelte';
   import { events } from './lib/api';
+  import { shareSelection } from './lib/shareSelection';
   import { dragSize } from './lib/resize';
   import { errorMessage, loadSettings, refreshPlans, setSetting, settings, uploadFiles } from './lib/stores';
   import Panels from './components/Panels.svelte';
@@ -42,7 +43,12 @@
   onMount(() => {
     loadSettings();
     refreshPlans();
-    return events(refreshPlans);
+    const stopEvents = events(refreshPlans);
+    const stopSharing = shareSelection();
+    return () => {
+      stopEvents();
+      stopSharing();
+    };
   });
 </script>
 
@@ -87,61 +93,6 @@
 </div>
 
 <style>
-  :global(:root) {
-    color-scheme: light dark;
-    --sans: system-ui, -apple-system, 'Segoe UI', sans-serif;
-    --mono: ui-monospace, 'Cascadia Mono', 'DejaVu Sans Mono', monospace;
-    --bg: #ffffff;
-    --fg: #1d2129;
-    --panel: #f4f5f7;
-    --muted: #5f6672;
-    --border: #d4d7dd;
-    --border-faint: #eceef1;
-    --hover: #eef3fb;
-    --selected: #dbe7fa;
-    --accent: #2f6fd6;
-    --error: #b00020;
-    --warn: #a15c00;
-    --sql-keyword: #1f4fb8;
-    --sql-string: #a31515;
-    --sql-comment: #3d7a3d;
-    --sql-number: #8a4b00;
-    --sql-variable: #7a3e9d;
-  }
-  @media (prefers-color-scheme: dark) {
-    :global(:root) {
-      --bg: #1b1d21;
-      --fg: #e3e5e8;
-      --panel: #24272c;
-      --muted: #9aa1ac;
-      --border: #3a3e45;
-      --border-faint: #2c2f35;
-      --hover: #2a3240;
-      --selected: #2d3d57;
-      --accent: #6ea0ff;
-      --error: #ff7b8a;
-      --warn: #f0b45a;
-      --sql-keyword: #7fb0ff;
-      --sql-string: #f09a8a;
-      --sql-comment: #86b886;
-      --sql-number: #e0b070;
-      --sql-variable: #cf9cf0;
-    }
-  }
-  :global(html, body) {
-    margin: 0;
-    height: 100%;
-    background: var(--bg);
-    color: var(--fg);
-    font-family: var(--sans);
-  }
-  :global(#app) {
-    height: 100%;
-  }
-  :global(button) {
-    font: inherit;
-    color: inherit;
-  }
   .app {
     display: grid;
     height: 100vh;

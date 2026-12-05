@@ -3,8 +3,9 @@
   // the text (the full text folds out, syntax colored), plan type in words,
   // measured elapsed and CPU, DOP, and the count of warnings and spills.
   import { count, ms, planTypeWords } from '../lib/format';
+  import { openTextWindow } from '../lib/api';
   import { tokenize } from '../lib/sql';
-  import { currentStatementIndex, statement, summary } from '../lib/stores';
+  import { currentPlanId, currentStatementIndex, statement, summary } from '../lib/stores';
 
   let open = $state(false);
 
@@ -44,6 +45,11 @@
         <span class="fact" class:alert={(spills ?? 0) > 0}><span class="k">Spills</span> {count(spills)}</span>
         {#if st.textTruncated}
           <span class="fact alert" title="A statement text of 3,999 characters or more">text probably truncated by SQL Server</span>
+        {/if}
+        {#if $currentPlanId !== null}
+          <button type="button" class="window" title="Open the batch text in a new browser tab" onclick={() => openTextWindow($currentPlanId!)}
+            >Text window</button
+          >
         {/if}
       </span>
     </div>
@@ -93,6 +99,9 @@
   }
   .na {
     color: var(--muted);
+  }
+  .window {
+    font-size: 0.75rem;
   }
   .alert {
     color: var(--warn);
