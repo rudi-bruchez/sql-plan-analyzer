@@ -94,6 +94,11 @@ func (s *Server) Serve(ctx context.Context) error {
 	if s.listener == nil {
 		return errors.New("server: Serve before Listen")
 	}
+	// ctx ends the server; so does srv.Serve failing on its own (a closed
+	// listener, an Accept error), which cancels ctx here so that the
+	// shutdown goroutine ends and Serve returns the error.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	srv := &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -110,6 +115,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 	}()
 	err := srv.Serve(s.listener)
+	cancel()
 	<-done
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -216,8 +222,14 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-	if name == "" {
+	switch name {
+	case "":
 		name = "index.html"
+	case "index.html", "text.html":
+		// Reachable only through / and /text, so that the token /text
+		// asks for is not bypassed by the file's own path.
+		http.NotFound(w, r)
+		return
 	}
 	s.serveFile(w, name)
 }
@@ -269,11 +281,43 @@ type PlanItem struct {
 	Changed   bool        `json:"changed"`
 	Missing   bool        `json:"missing"`
 	NotLoaded bool        `json:"notLoaded"`
+
+	// What the list shows of a loaded plan (spec 9.2): the plan type of its
+	// statements, or "mixed" when they differ; the statement count; the
+	// total elapsed time when every statement has one, else null.
+	PlanType       string   `json:"planType"`
+	StatementCount int      `json:"statementCount"`
+	ElapsedMs      *float64 `json:"elapsedMs"`
 }
 
+// planTypeMixed is the plan type of a plan whose statements differ.
+const planTypeMixed = "mixed"
+
 func itemOf(e *Entry) PlanItem {
-	return PlanItem{ID: e.ID, Name: e.Name, Folder: e.Folder, Path: e.Path, Size: e.Size,
+	it := PlanItem{ID: e.ID, Name: e.Name, Folder: e.Folder, Path: e.Path, Size: e.Size,
 		Engine: e.Engine, Err: e.Err, Changed: e.Changed, Missing: e.Missing, NotLoaded: e.NotLoaded}
+	if e.Plan == nil || len(e.Plan.Statements) == 0 {
+		return it
+	}
+	sts := e.Plan.Statements
+	it.StatementCount = len(sts)
+	it.PlanType = string(sts[0].Type)
+	var total float64
+	all := true
+	for _, st := range sts {
+		if string(st.Type) != it.PlanType {
+			it.PlanType = planTypeMixed
+		}
+		if st.ElapsedMs == nil {
+			all = false
+		} else {
+			total += *st.ElapsedMs
+		}
+	}
+	if all {
+		it.ElapsedMs = &total
+	}
+	return it
 }
 
 func items(es []*Entry) []PlanItem {

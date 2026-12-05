@@ -22,6 +22,7 @@ import (
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/textout"
+	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan/sqlserver"
 )
 
@@ -555,5 +556,208 @@ func TestEventsStream(t *testing.T) {
 		case <-deadline:
 			t.Fatal("no event after DELETE")
 		}
+	}
+}
+
+func TestPlanListShowsTypeCountDuration(t *testing.T) {
+	ts := newTestServer(t)
+	rec := ts.do(t, "GET", "/api/v1/plans", ts.token, nil)
+	var list []map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list) != 1 {
+		t.Fatalf("plan list %s: %v", rec.Body.String(), err)
+	}
+	for k, want := range map[string]string{"planType": `"actual"`, "statementCount": "1", "elapsedMs": "574"} {
+		if got := string(list[0][k]); got != want {
+			t.Errorf("row_par16 %s = %s, want %s", k, got, want)
+		}
+	}
+	if _, ok := list[0]["plan"]; ok {
+		t.Error("the plan list carries the whole plan")
+	}
+
+	// Statements of different types make "mixed"; one without elapsed time
+	// makes the total null.
+	ms := 5.0
+	e := &Entry{ID: "9", Plan: &plan.Plan{Statements: []*plan.Statement{
+		{Type: plan.PlanActual, ElapsedMs: &ms},
+		{Type: plan.PlanEstimated},
+	}}}
+	it := itemOf(e)
+	if it.PlanType != "mixed" || it.StatementCount != 2 || it.ElapsedMs != nil {
+		t.Errorf("mixed plan: type %q, count %d, elapsed %v; want mixed, 2, nil", it.PlanType, it.StatementCount, it.ElapsedMs)
+	}
+	e.Plan.Statements[1] = &plan.Statement{Type: plan.PlanActual, ElapsedMs: &ms}
+	if it := itemOf(e); it.PlanType != "actual" || it.ElapsedMs == nil || *it.ElapsedMs != 10 {
+		t.Errorf("two actual statements of 5 ms: type %q, elapsed %v; want actual, 10", it.PlanType, it.ElapsedMs)
+	}
+}
+
+func TestPagesNotServedByAssetPath(t *testing.T) {
+	ts := newTestServer(t)
+	for _, p := range []string{"/text.html", "/index.html"} {
+		if rec := ts.do(t, "GET", p, "", nil); rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s without token: status %d, want 404", p, rec.Code)
+		}
+		if rec := ts.do(t, "GET", p+"?t="+ts.token, "", nil); rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s?t=: status %d, want 404", p, rec.Code)
+		}
+	}
+	// Unclean paths are redirected by the mux to the clean one, refused above.
+	for _, p := range []string{"/./text.html", "/assets/../text.html"} {
+		rec := ts.do(t, "GET", p, "", nil)
+		if loc := rec.Header().Get("Location"); rec.Code != http.StatusTemporaryRedirect || loc != "/text.html" {
+			t.Errorf("GET %s: status %d, Location %q, want 307 to /text.html", p, rec.Code, loc)
+		}
+	}
+	txt, _ := fs.ReadFile(distFiles, "text.html")
+	if rec := ts.do(t, "GET", "/text?t="+ts.token, "", nil); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), txt) {
+		t.Errorf("GET /text?t=: status %d, body is text.html %v", rec.Code, bytes.Equal(rec.Body.Bytes(), txt))
+	}
+	if rec := ts.do(t, "GET", "/", "", nil); rec.Code != http.StatusOK {
+		t.Errorf("GET /: status %d", rec.Code)
+	}
+}
+
+func TestPlanSummary(t *testing.T) {
+	ts := newTestServer(t)
+	rec := ts.do(t, "GET", "/api/v1/plans/1", ts.token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var ps struct {
+		ID         string                       `json:"id"`
+		Name       string                       `json:"name"`
+		Engine     string                       `json:"engine"`
+		Statements []map[string]json.RawMessage `json:"statements"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ps); err != nil {
+		t.Fatal(err)
+	}
+	if ps.ID != "1" || ps.Name != "row_par16.sqlplan" || ps.Engine != "sqlserver" || len(ps.Statements) != 1 {
+		t.Fatalf("header id %q name %q engine %q, %d statements", ps.ID, ps.Name, ps.Engine, len(ps.Statements))
+	}
+	st := ps.Statements[0]
+	for k, want := range map[string]string{
+		"index": "0", "parentIndex": "-1", "kind": `"StmtSimple"`, "type": `"actual"`,
+		"elapsedMs": "574", "cpuMs": "2084", "estimatedCost": "24.6419",
+		"estRows": "301", "actualRows": "301", "operationCount": "13", "warningCount": "0",
+		"waits": "[]", "warnings": "[]",
+	} {
+		if got := string(st[k]); got != want {
+			t.Errorf("statement 0 %s = %s, want %s", k, got, want)
+		}
+	}
+	var first string
+	json.Unmarshal(st["firstLine"], &first)
+	if !strings.HasPrefix(first, "select s.name, count(*) c") || strings.Contains(first, "\n") {
+		t.Errorf("firstLine %q", first)
+	}
+}
+
+func TestPlanText(t *testing.T) {
+	ts := newTestServer(t)
+	e, _ := ts.reg.Get("1")
+	rec := ts.do(t, "GET", "/api/v1/plans/1/text", ts.token, nil)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatalf("status %d, Content-Type %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if got := rec.Body.String(); got != e.Plan.Statements[0].Text || !strings.HasPrefix(got, "select s.name") {
+		t.Errorf("row_par16 text %.80q, want the statement text", got)
+	}
+
+	// With a companion file, its text; several statements otherwise joined
+	// by a blank line.
+	c, err := ts.reg.AddFile(testcorpus.Path(t, "lab/capture/batch_comments.sqlplan"))
+	if err != nil || c.Plan == nil {
+		t.Fatalf("batch_comments: %v", err)
+	}
+	comp, err := os.ReadFile(testcorpus.Path(t, "lab/capture/batch_comments.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = ts.do(t, "GET", "/api/v1/plans/"+c.ID+"/text", ts.token, nil)
+	if got := rec.Body.String(); got == "" || got != c.Plan.CompanionText || strings.TrimSpace(got) != strings.TrimSpace(string(comp)) {
+		t.Errorf("batch_comments text %.120q, want the companion file", got)
+	}
+	noComp := *c
+	p := *c.Plan
+	p.CompanionText = ""
+	noComp.Plan, noComp.ID = &p, "x"
+	ts.reg.mu.Lock()
+	ts.reg.byID["x"] = &noComp
+	ts.reg.order = append(ts.reg.order, "x")
+	ts.reg.mu.Unlock()
+	var parts []string
+	for _, st := range p.Statements {
+		parts = append(parts, st.Text)
+	}
+	if got := ts.do(t, "GET", "/api/v1/plans/x/text", ts.token, nil).Body.String(); len(parts) < 2 || got != strings.Join(parts, "\n\n") {
+		t.Errorf("%d statements without companion: text %.120q, want them joined by a blank line", len(parts), got)
+	}
+}
+
+func TestReloadShowsNewContent(t *testing.T) {
+	ts := newTestServer(t)
+	dir := t.TempDir()
+	p := dir + "/plan.sqlplan"
+	serial, err := os.ReadFile(testcorpus.Path(t, "lab/panel1/row_serial.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	par16, err := os.ReadFile(testcorpus.Path(t, "lab/panel1/row_par16.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, serial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := ts.reg.AddFile(p)
+	if err != nil || e.Plan == nil {
+		t.Fatalf("AddFile: %v", err)
+	}
+	count := func() string {
+		rec := ts.do(t, "GET", "/api/v1/plans/"+e.ID, ts.token, nil)
+		var ps struct {
+			Statements []map[string]json.RawMessage `json:"statements"`
+		}
+		json.Unmarshal(rec.Body.Bytes(), &ps)
+		if len(ps.Statements) == 0 {
+			t.Fatalf("no statements: %s", rec.Body.String())
+		}
+		return string(ps.Statements[0]["operationCount"]) + "/" + string(ps.Statements[0]["elapsedMs"])
+	}
+	before := count()
+	if err := os.WriteFile(p, par16, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts.reg.MarkChanged(p)
+	rec := ts.do(t, "POST", "/api/v1/plans/"+e.ID+"/reload", ts.token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reload: status %d: %s", rec.Code, rec.Body.String())
+	}
+	var it PlanItem
+	if err := json.Unmarshal(rec.Body.Bytes(), &it); err != nil || it.Changed || it.Size != int64(len(par16)) {
+		t.Errorf("reload answer %s: changed %v size %d, want false and %d", rec.Body.String(), it.Changed, it.Size, len(par16))
+	}
+	if after := count(); after != "13/574" || after == before {
+		t.Errorf("after reload operationCount/elapsedMs %s (before %s), want 13/574", after, before)
+	}
+	if rec := ts.do(t, "POST", "/api/v1/plans/999/reload", ts.token, nil); rec.Code != http.StatusNotFound {
+		t.Errorf("reload of an unknown plan: status %d, want 404", rec.Code)
+	}
+}
+
+func TestServeReturnsOnListenerError(t *testing.T) {
+	ts := newTestServer(t)
+	ts.Close() // the listener fails at the first Accept
+	done := make(chan error, 1)
+	go func() { done <- ts.Serve(context.Background()) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Serve on a closed listener returned nil, want the error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve on a closed listener did not return")
 	}
 }
