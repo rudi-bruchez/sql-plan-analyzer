@@ -4,7 +4,7 @@
 
 export const NEUTRAL = '#d5d8dd';
 export const PALE = '#fff5c0';
-const MID = '#fc9a4f';
+export const MID = '#fc9a4f';
 export const HOT = '#d7301f';
 
 function rgb(hex: string): [number, number, number] {
@@ -24,7 +24,7 @@ function mix(a: string, b: string, t: number): string {
 
 /** Where value falls between 0 and max, from 0 to 1; null when absent. */
 export function ratio(value: number | null | undefined, max: number): number | null {
-  if (value === null || value === undefined || Number.isNaN(value)) return null;
+  if (value === null || value === undefined || !Number.isFinite(value) || !Number.isFinite(max)) return null;
   if (!(max > 0)) return 0;
   return Math.min(1, Math.max(0, value / max));
 }

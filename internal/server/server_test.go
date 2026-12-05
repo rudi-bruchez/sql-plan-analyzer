@@ -901,6 +901,23 @@ func TestStatementResponseEstimateErrors(t *testing.T) {
 	}
 }
 
+// TestEstimateErrorsBounds pins both bounds of the estimate error lists:
+// a factor of exactly 10 is underestimated, exactly 0.1 overestimated.
+func TestEstimateErrorsBounds(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	st := &plan.Statement{}
+	for i, v := range []*float64{f(10), f(9.999), f(0.1), f(0.10001), nil, f(1)} {
+		n := plan.NewNode()
+		n.ID = i
+		n.ErrorFactor = v
+		st.Nodes = append(st.Nodes, n)
+	}
+	under, over := estimateErrors(st)
+	if !slices.Equal(under, []int{0}) || !slices.Equal(over, []int{2}) {
+		t.Errorf("under %v over %v, want [0] and [2]", under, over)
+	}
+}
+
 func TestStatementSummaryCostShare(t *testing.T) {
 	ts := newTestServer(t)
 	e, err := ts.reg.AddFile(testcorpus.Path(t, "corpus/Cursors/Keyset Cursor.sqlplan"))

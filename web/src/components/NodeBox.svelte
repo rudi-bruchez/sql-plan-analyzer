@@ -2,7 +2,7 @@
   // One operator of the diagram (spec 9.4): the metric label in a colored
   // strip, the icon with its badges, the physical operator, the logical one
   // when it differs, the object. Every value comes from the API.
-  import { clip, fullObject, iconFor, shortObject, type Metric } from '../lib/diagram';
+  import { clip, fullObject, iconFor, shortObject, shownWeight, type Metric } from '../lib/diagram';
   import { colorScale, ratio } from '../lib/colorScale';
   import type { Box, Node } from '../lib/types';
 
@@ -29,7 +29,7 @@
 
   // A collapsed subtree shows its cumulative value, as the API gives it.
   const raw = $derived(collapsed ? metric.total(node) : metric.value(node));
-  const weight = $derived(metric.weight(raw));
+  const weight = $derived(shownWeight(metric, node, collapsed));
   const fill = $derived(colorScale(weight, max));
   const dark = $derived((ratio(weight, max) ?? 0) > 0.7);
   const label = $derived((collapsed ? 'Σ ' : '') + metric.format(raw));

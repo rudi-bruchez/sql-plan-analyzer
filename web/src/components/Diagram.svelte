@@ -18,6 +18,7 @@
     matches,
     METRICS,
     metricFor,
+    shownWeight,
   } from '../lib/diagram';
   import { currentPlanId, currentStatementIndex, metric, selectedNodeId, setOrientation, setSetting, settings, statement } from '../lib/stores';
   import type { Box, Node } from '../lib/types';
@@ -51,22 +52,6 @@
         : 'estimate, not a measurement',
   );
 
-  // Colors and the filter compare each node's weight with the largest one.
-  const weights = $derived(new Map((st?.nodes ?? []).map((n) => [n.id, m.weight(m.value(n))])));
-  const maxWeight = $derived(Math.max(0, ...[...weights.values()].map((v) => v ?? 0)));
-  const colors = $derived(new Map([...weights].map(([id, w]) => [id, colorScale(w, maxWeight)])));
-  const edgeValues = $derived(new Map((st?.nodes ?? []).map((n) => [n.id, em.value(n)])));
-  const maxEdge = $derived(Math.max(0, ...[...edgeValues.values()].map((v) => v ?? 0)));
-
-  // The cost filter: nodes below this share of the largest value fade out.
-  let threshold = $state(0);
-  const faded = $derived.by(() => {
-    const out = new Set<number>();
-    if (threshold <= 0) return out;
-    for (const [id, w] of weights) if (w === null || w < (threshold / 100) * maxWeight) out.add(id);
-    return out;
-  });
-
   // Collapsed subtrees, for the statement shown.
   let collapsed = $state(new Set<number>());
   const hidden = $derived.by(() => {
@@ -90,10 +75,37 @@
     collapsed = next;
   }
 
+  // Colors, the minimap and the filter use the value each box shows: the
+  // subtree total on a collapsed node. The scale's maximum is taken over the
+  // boxes drawn, so a collapsed total sets the top of the scale too.
+  const weights = $derived(new Map((st?.nodes ?? []).map((n) => [n.id, shownWeight(m, n, collapsed.has(n.id))])));
+  const maxWeight = $derived(
+    Math.max(0, ...[...weights].filter(([id]) => !hidden.has(id)).map(([, v]) => v ?? 0)),
+  );
+  const colors = $derived(new Map([...weights].map(([id, w]) => [id, colorScale(w, maxWeight)])));
+  const edgeValues = $derived(new Map((st?.nodes ?? []).map((n) => [n.id, em.value(n)])));
+  const maxEdge = $derived(Math.max(0, ...[...edgeValues.values()].map((v) => v ?? 0)));
+
+  // The cost filter: nodes below this share of the largest value fade out.
+  let threshold = $state(0);
+  const faded = $derived.by(() => {
+    const out = new Set<number>();
+    if (threshold <= 0) return out;
+    for (const [id, w] of weights) if (!hidden.has(id) && (w === null || w < (threshold / 100) * maxWeight)) out.add(id);
+    return out;
+  });
+
   // Search: matches are highlighted, Enter moves to the next.
   let query = $state('');
   let matchAt = $state(-1);
-  const found = $derived(query.trim() ? (st?.nodes ?? []).filter((n) => matches(n, query)).map((n) => n.id) : []);
+  // An id match comes first, then text matches in node order.
+  const found = $derived.by(() => {
+    if (!query.trim()) return [];
+    const ids = (st?.nodes ?? []).filter((n) => matches(n, query)).map((n) => n.id);
+    const q = query.trim();
+    const byId = /^\d+$/.test(q) ? ids.filter((id) => id === Number(q)) : [];
+    return [...byId, ...ids.filter((id) => !byId.includes(id))];
+  });
   const foundSet = $derived(new Set(found));
 
   function nextMatch(back = false) {

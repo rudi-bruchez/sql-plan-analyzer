@@ -260,6 +260,14 @@ export const METRICS: Metric[] = [
   },
 ];
 
+/**
+ * The weight a box is colored, filtered and drawn in the minimap by: its own
+ * value, or the subtree total from the API when the subtree is collapsed.
+ */
+export function shownWeight(m: Metric, n: Node, collapsed: boolean): number | null {
+  return m.weight(collapsed ? m.total(n) : m.value(n));
+}
+
 /** Whether a metric has values on a plan of this type (spec 8.1.6). */
 export function available(m: Metric, type: PlanType): boolean {
   if (m.needs === 'times') return type === 'actual';
@@ -342,7 +350,8 @@ export function labelPoint(points: [number, number][]): [number, number] {
 export function matches(n: Node, q: string): boolean {
   const s = q.trim().toLowerCase();
   if (!s) return false;
-  if (/^\d+$/.test(s)) return n.id === Number(s);
+  // Digits are a node id or a literal in a predicate ([Year]=2024): both.
+  if (/^\d+$/.test(s) && n.id === Number(s)) return true;
   const hay = [n.physicalOp, n.logicalOp, n.object, n.index, n.alias, ...n.predicates.map((p) => p.formatted || p.raw)];
   return hay.some((h) => h && h.toLowerCase().includes(s));
 }
