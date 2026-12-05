@@ -1,0 +1,347 @@
+// Package plan holds the engine-neutral execution plan model. The JSON field
+// names are the API and the output of the -format json mode.
+package plan
+
+// Engine names the database engine a plan comes from.
+type Engine string
+
+const (
+	EngineSQLServer Engine = "sqlserver"
+	EnginePostgres  Engine = "postgres"
+)
+
+// PlanType tells how much was measured.
+type PlanType string
+
+const (
+	PlanEstimated     PlanType = "estimated"
+	PlanActual        PlanType = "actual"
+	PlanActualNoTimes PlanType = "actualNoTimes"
+)
+
+// Severity of a finding.
+type Severity string
+
+const (
+	SeverityInfo     Severity = "info"
+	SeverityWarning  Severity = "warning"
+	SeverityCritical Severity = "critical"
+)
+
+// Plan is one plan file.
+type Plan struct {
+	Engine        Engine       `json:"engine"`
+	Source        string       `json:"source"`
+	CompanionText string       `json:"companionText"`
+	Statements    []*Statement `json:"statements"`
+}
+
+// Statement is one statement of a plan.
+type Statement struct {
+	Index                     int      `json:"index"`
+	ID                        int      `json:"id"`
+	ParentIndex               int      `json:"parentIndex"`
+	Kind                      string   `json:"kind"`
+	Text                      string   `json:"text"`
+	TextTruncated             bool     `json:"textTruncated"`
+	TextSource                string   `json:"textSource"`
+	Type                      PlanType `json:"type"`
+	ElapsedMs                 *float64 `json:"elapsedMs"`
+	CPUMs                     *float64 `json:"cpuMs"`
+	UdfElapsedMs              *float64 `json:"udfElapsedMs"`
+	UdfCPUMs                  *float64 `json:"udfCpuMs"`
+	DOP                       int      `json:"dop"`
+	EstimatedCost             float64  `json:"estimatedCost"`
+	QueryHash                 string   `json:"queryHash"`
+	QueryPlanHash             string   `json:"queryPlanHash"`
+	StatementSqlHandle        string   `json:"statementSqlHandle"`
+	ParentObjectID            string   `json:"parentObjectId"`
+	DatabaseContextSettingsID string   `json:"databaseContextSettingsId"`
+	ParameterizationType      string   `json:"parameterizationType"`
+	ParameterizedText         string   `json:"parameterizedText"`
+	AutoParameterized         bool     `json:"autoParameterized"`
+
+	Nodes                []*Node        `json:"nodes"`
+	UnattributedCPUMs    *float64       `json:"unattributedCpuMs"`
+	CountersInconsistent bool           `json:"countersInconsistent"`
+	ArithmeticWarning    bool           `json:"arithmeticWarning"`
+	ShareBasis           string         `json:"shareBasis"`
+	Attributes           []Attribute    `json:"attributes"`
+	Waits                []Wait         `json:"waits"`
+	Memory               *MemoryGrant   `json:"memory"`
+	StatsUsage           []StatsUsage   `json:"statsUsage"`
+	Parameters           []Parameter    `json:"parameters"`
+	MissingIndexes       []MissingIndex `json:"missingIndexes"`
+	Warnings             []Warning      `json:"warnings"`
+	Findings             []Finding      `json:"findings"`
+	Tabs                 Tabs           `json:"tabs"`
+}
+
+// NewStatement returns a statement whose slices are empty, not nil, so they
+// marshal as [].
+func NewStatement() *Statement {
+	return &Statement{
+		ParentIndex:    -1,
+		Nodes:          []*Node{},
+		Attributes:     []Attribute{},
+		Waits:          []Wait{},
+		StatsUsage:     []StatsUsage{},
+		Parameters:     []Parameter{},
+		MissingIndexes: []MissingIndex{},
+		Warnings:       []Warning{},
+		Findings:       []Finding{},
+		Tabs:           NewTabs(),
+	}
+}
+
+// Root returns the first node (the root of the operator tree), or nil.
+func (s *Statement) Root() *Node {
+	if len(s.Nodes) == 0 {
+		return nil
+	}
+	return s.Nodes[0]
+}
+
+// Node returns the node with the given id, or nil.
+func (s *Statement) Node(id int) *Node {
+	for _, n := range s.Nodes {
+		if n.ID == id {
+			return n
+		}
+	}
+	return nil
+}
+
+// Node is one operator of a plan.
+type Node struct {
+	ID       int     `json:"id"`
+	ParentID int     `json:"parentId"`
+	ChildIDs []int   `json:"children"`
+	Children []*Node `json:"-"`
+	Parent   *Node   `json:"-"`
+
+	PhysicalOp string `json:"physicalOp"`
+	LogicalOp  string `json:"logicalOp"`
+	Object     string `json:"object"`
+	Index      string `json:"index"`
+	Alias      string `json:"alias"`
+
+	EstimatedMode string `json:"estimatedMode"`
+	ActualMode    string `json:"actualMode"`
+	Parallel      bool   `json:"parallel"`
+	Exchange      bool   `json:"exchange"`
+
+	EstRows                float64  `json:"estRows"`
+	EstExecutions          float64  `json:"estExecutions"`
+	EstTotalRows           float64  `json:"estTotalRows"`
+	ActualTotalRows        *float64 `json:"actualTotalRows"`
+	Executions             *float64 `json:"executions"`
+	ActualRowsPerExecution *float64 `json:"actualRowsPerExecution"`
+	NotExecuted            bool     `json:"notExecuted"`
+	ErrorFactor            *float64 `json:"errorFactor"`
+
+	SelfElapsedMs             *float64 `json:"selfElapsedMs"`
+	SelfCPUMs                 *float64 `json:"selfCpuMs"`
+	ExchangeRawElapsedMs      *float64 `json:"exchangeRawElapsedMs"`
+	UnexplainedExchangeWaitMs *float64 `json:"unexplainedExchangeWaitMs"`
+
+	EstRebinds            float64  `json:"estRebinds"`
+	EstRewinds            float64  `json:"estRewinds"`
+	AvgRowSize            float64  `json:"avgRowSize"`
+	TableCardinality      float64  `json:"tableCardinality"`
+	EstRowsWithoutRowGoal *float64 `json:"estRowsWithoutRowGoal"`
+	Lookup                bool     `json:"lookup"`
+
+	Predicates []Predicate `json:"predicates"`
+
+	SubtreeCost   float64  `json:"subtreeCost"`
+	OwnCost       *float64 `json:"ownCost"`
+	CPUShare      *float64 `json:"cpuShare"`
+	IOShare       *float64 `json:"ioShare"`
+	CombinedShare *float64 `json:"combinedShare"`
+
+	SegmentCPUMs     *float64 `json:"segmentCpuMs"`
+	SegmentElapsedMs *float64 `json:"segmentElapsedMs"`
+	SegmentRows      *float64 `json:"segmentRows"`
+	SegmentDataBytes *float64 `json:"segmentDataBytes"`
+	DataBytes        *float64 `json:"dataBytes"`
+
+	LogicalReads    *float64 `json:"logicalReads"`
+	PhysicalReads   *float64 `json:"physicalReads"`
+	ReadAheadReads  *float64 `json:"readAheadReads"`
+	LobLogicalReads *float64 `json:"lobLogicalReads"`
+	RowsRead        *float64 `json:"rowsRead"`
+	SegmentReads    *float64 `json:"segmentReads"`
+	SegmentSkips    *float64 `json:"segmentSkips"`
+
+	Threads    []ThreadCounters `json:"threads"`
+	Warnings   []Warning        `json:"warnings"`
+	Attributes []Attribute      `json:"attributes"`
+}
+
+// NewNode returns a node whose slices are empty, not nil.
+func NewNode() *Node {
+	return &Node{
+		ParentID:   -1,
+		ChildIDs:   []int{},
+		Predicates: []Predicate{},
+		Threads:    []ThreadCounters{},
+		Warnings:   []Warning{},
+		Attributes: []Attribute{},
+	}
+}
+
+// ThreadCounters holds the actual counters of one thread of a node.
+type ThreadCounters struct {
+	Thread          int      `json:"thread"`
+	Rows            float64  `json:"rows"`
+	Executions      float64  `json:"executions"`
+	ElapsedMs       *float64 `json:"elapsedMs"`
+	CPUMs           *float64 `json:"cpuMs"`
+	LogicalReads    *float64 `json:"logicalReads"`
+	PhysicalReads   *float64 `json:"physicalReads"`
+	ReadAheadReads  *float64 `json:"readAheadReads"`
+	LobLogicalReads *float64 `json:"lobLogicalReads"`
+	RowsRead        *float64 `json:"rowsRead"`
+	SegmentReads    *float64 `json:"segmentReads"`
+	SegmentSkips    *float64 `json:"segmentSkips"`
+	Mode            string   `json:"mode"`
+}
+
+// Predicate kinds: seek, residual, probeResidual, hashKeysBuild,
+// hashKeysProbe, outerReferences. Formatted is filled by a later task.
+type Predicate struct {
+	Kind      string `json:"kind"`
+	Raw       string `json:"raw"`
+	Formatted string `json:"formatted"`
+}
+
+// Attribute is one value shown in a properties grid. Name is the showplan
+// attribute name, or Element.Attribute for a nested element.
+type Attribute struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	Unit  string `json:"unit"`
+	Group string `json:"group"`
+}
+
+// Warning is a warning reported by the engine. NodeID is -1 for the statement.
+type Warning struct {
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
+	NodeID  int    `json:"nodeId"`
+}
+
+// Finding is the result of an analysis rule. NodeID is -1 for the statement.
+type Finding struct {
+	RuleID      string   `json:"ruleId"`
+	Severity    Severity `json:"severity"`
+	NodeID      int      `json:"nodeId"`
+	Message     string   `json:"message"`
+	Explanation string   `json:"explanation"`
+}
+
+// Wait is one wait type of the statement.
+type Wait struct {
+	Type   string  `json:"type"`
+	TimeMs float64 `json:"timeMs"`
+	Count  float64 `json:"count"`
+}
+
+// MemoryGrant mirrors MemoryGrantInfo. Sizes are in KB, GrantWaitTimeMs in
+// milliseconds, FeedbackAdjusted is the attribute text as written.
+type MemoryGrant struct {
+	SerialRequiredMemory *float64 `json:"serialRequiredMemory"`
+	SerialDesiredMemory  *float64 `json:"serialDesiredMemory"`
+	RequiredMemory       *float64 `json:"requiredMemory"`
+	DesiredMemory        *float64 `json:"desiredMemory"`
+	RequestedMemory      *float64 `json:"requestedMemory"`
+	GrantedMemory        *float64 `json:"grantedMemory"`
+	MaxUsedMemory        *float64 `json:"maxUsedMemory"`
+	MaxQueryMemory       *float64 `json:"maxQueryMemory"`
+	GrantWaitTimeMs      *float64 `json:"grantWaitTimeMs"`
+	LastRequestedMemory  *float64 `json:"lastRequestedMemory"`
+	FeedbackAdjusted     string   `json:"feedbackAdjusted"`
+}
+
+// StatsUsage is one statistics object used by the optimizer.
+type StatsUsage struct {
+	Table             string   `json:"table"`
+	Name              string   `json:"name"`
+	LastUpdate        string   `json:"lastUpdate"`
+	ModificationCount *float64 `json:"modificationCount"`
+	SamplingPercent   *float64 `json:"samplingPercent"`
+}
+
+// Parameter is one parameter of the statement.
+type Parameter struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Compiled string `json:"compiled"`
+	Runtime  string `json:"runtime"`
+}
+
+// MissingIndex is one missing index suggestion.
+type MissingIndex struct {
+	Impact     float64  `json:"impact"`
+	Table      string   `json:"table"`
+	Equality   []string `json:"equality"`
+	Inequality []string `json:"inequality"`
+	Include    []string `json:"include"`
+}
+
+// Tabs holds the contents of the secondary tabs.
+type Tabs struct {
+	QueryColumns []QueryColumn `json:"queryColumns"`
+	Joins        []JoinEdge    `json:"joins"`
+	Expressions  []Expression  `json:"expressions"`
+	TableIO      []TableIO     `json:"tableIo"`
+}
+
+// NewTabs returns empty tabs.
+func NewTabs() Tabs {
+	return Tabs{
+		QueryColumns: []QueryColumn{},
+		Joins:        []JoinEdge{},
+		Expressions:  []Expression{},
+		TableIO:      []TableIO{},
+	}
+}
+
+type QueryColumn struct {
+	Column     string  `json:"column"`
+	Table      string  `json:"table"`
+	Alias      string  `json:"alias"`
+	NodeID     int     `json:"nodeId"`
+	Index      string  `json:"index"`
+	FromLookup bool    `json:"fromLookup"`
+	EstRows    float64 `json:"estRows"`
+}
+
+// JoinEdge: an instance is the alias, or table#nodeId without alias.
+type JoinEdge struct {
+	LeftInstance  string `json:"leftInstance"`
+	RightInstance string `json:"rightInstance"`
+	LeftColumn    string `json:"leftColumn"`
+	RightColumn   string `json:"rightColumn"`
+	JoinKind      string `json:"joinKind"`
+	NodeID        int    `json:"nodeId"`
+}
+
+type Expression struct {
+	Name         string   `json:"name"`
+	NodeID       int      `json:"nodeId"`
+	Text         string   `json:"text"`
+	References   []string `json:"references"`
+	ReferencedBy []string `json:"referencedBy"`
+}
+
+type TableIO struct {
+	Object          string  `json:"object"`
+	LogicalReads    float64 `json:"logicalReads"`
+	PhysicalReads   float64 `json:"physicalReads"`
+	ReadAheadReads  float64 `json:"readAheadReads"`
+	LobLogicalReads float64 `json:"lobLogicalReads"`
+	SegmentReads    float64 `json:"segmentReads"`
+	SegmentSkips    float64 `json:"segmentSkips"`
+}
