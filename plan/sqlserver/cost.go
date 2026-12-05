@@ -1,0 +1,183 @@
+package sqlserver
+
+import (
+	"math"
+
+	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
+)
+
+// Share bases of the CPU share (spec 8.1.5).
+const (
+	shareBasisCPUTime    = "cpuTime"
+	shareBasisSumSelfCPU = "sumSelfCpu"
+)
+
+// costsMatch reports whether two estimated costs are equal up to the rounding
+// of showplan, as extract.py 1.6.1 costs_match does: a cost lowered to the
+// statement cost compares equal to it.
+func costsMatch(a, b float64) bool {
+	return math.Abs(a-b) <= max(1e-9, 1e-5*max(math.Abs(a), math.Abs(b)))
+}
+
+// isCapped reports whether SQL Server lowered n's subtree cost to the
+// statement cost (spec 8.1.5, extract.py 1.6.1 mark_capped_costs): n has the
+// statement cost and costs more than its parent. The parent test keeps the
+// root out, and a node that merely equals its parent is not capped.
+func isCapped(n *plan.Node, statementCost float64) bool {
+	return statementCost > 0 &&
+		n.Parent != nil &&
+		costsMatch(n.SubtreeCost, statementCost) &&
+		n.SubtreeCost > n.Parent.SubtreeCost &&
+		!costsMatch(n.SubtreeCost, n.Parent.SubtreeCost)
+}
+
+// nodeRows is the rows a node returns: actual total rows when known, else
+// estimated total rows (spec 8.3).
+func nodeRows(n *plan.Node) float64 {
+	if n.ActualTotalRows != nil {
+		return *n.ActualTotalRows
+	}
+	return n.EstTotalRows
+}
+
+func ptr(v float64) *float64 { return &v }
+
+// computeCosts fills the estimated own cost, data size, segment values and
+// measured shares of every node, and the statement's share basis (spec 8.1.5
+// and 8.3). It runs after computeRows and computeSelfTimes.
+func computeCosts(st *plan.Statement) {
+	// A cursor operation is read from the cursor element's attributes, so it
+	// would carry the cursor's StatementSubTreeCost: its cost is that of its
+	// own operator tree.
+	if st.Kind == "CursorOperation" {
+		st.EstimatedCost = 0
+		if root := st.Root(); root != nil {
+			st.EstimatedCost = root.SubtreeCost
+		}
+	}
+	st.ShareBasis = ""
+	for _, n := range st.Nodes {
+		n.OwnCost, n.CPUShare, n.IOShare, n.CombinedShare = nil, nil, nil, nil
+		n.SegmentCPUMs, n.SegmentElapsedMs, n.SegmentRows, n.SegmentDataBytes, n.DataBytes = nil, nil, nil, nil, nil
+	}
+
+	// Own estimated cost: subtree cost minus the children's, floored at
+	// zero; unknown on a capped node and on its parent, which would subtract
+	// a lowered child cost (extract.py 1.6.1 self_cost_unknown).
+	for _, n := range st.Nodes {
+		unknown := isCapped(n, st.EstimatedCost)
+		own := n.SubtreeCost
+		for _, c := range n.Children {
+			unknown = unknown || isCapped(c, st.EstimatedCost)
+			own -= c.SubtreeCost
+		}
+		if !unknown {
+			n.OwnCost = ptr(max(own, 0))
+		}
+	}
+
+	for _, n := range st.Nodes {
+		n.DataBytes = ptr(nodeRows(n) * n.AvgRowSize)
+	}
+
+	times := st.Type == plan.PlanActual
+	serial := true
+	for _, n := range st.Nodes {
+		if n.Exchange {
+			serial = false
+			break
+		}
+	}
+	if root := st.Root(); root != nil {
+		segments(root, times)
+	}
+	// Segment elapsed, serial plans only: the segment root's contribution
+	// to its parent by the rules of 8.1.2, capped at the statement elapsed.
+	// In a parallel plan branches overlap and no counter gives it.
+	if times && serial {
+		for _, n := range st.Nodes {
+			v := aggregateElapsed(contribution(n, map[int]float64{}, elapsed))
+			if v != nil && st.ElapsedMs != nil {
+				*v = min(*v, *st.ElapsedMs)
+			}
+			n.SegmentElapsedMs = v
+		}
+	}
+	if times {
+		computeShares(st)
+	}
+}
+
+// segments fills SegmentCPUMs, SegmentRows and SegmentDataBytes of n and its
+// descendants: sums over the subtree. Segment CPU is nil when no operator of
+// the subtree has a self CPU (or the plan has no operator times).
+func segments(n *plan.Node, times bool) {
+	var cpu *float64
+	if times && n.SelfCPUMs != nil {
+		cpu = ptr(*n.SelfCPUMs)
+	}
+	rows, bytes := nodeRows(n), *n.DataBytes
+	for _, c := range n.Children {
+		segments(c, times)
+		if c.SegmentCPUMs != nil {
+			if cpu == nil {
+				cpu = ptr(0)
+			}
+			*cpu += *c.SegmentCPUMs
+		}
+		rows += *c.SegmentRows
+		bytes += *c.SegmentDataBytes
+	}
+	n.SegmentCPUMs, n.SegmentRows, n.SegmentDataBytes = cpu, ptr(rows), ptr(bytes)
+}
+
+// computeShares fills the measured shares of a statement with operator times
+// (spec 8.1.5). CPU: self CPU over CpuTime when the statement has it and its
+// counters are consistent, else over the sum of self CPU. I/O: logical reads
+// over the sum of logical reads. A node with counters but no value of that
+// kind (an exchange has no reads) has a share of 0; a node without counters
+// has none. A zero denominator gives no share at all, never 0 %. The combined
+// share is the mean of the shares the node has.
+func computeShares(st *plan.Statement) {
+	var cpuDen, ioDen float64
+	if st.CPUMs != nil && !st.CountersInconsistent {
+		st.ShareBasis, cpuDen = shareBasisCPUTime, *st.CPUMs
+	} else {
+		st.ShareBasis = shareBasisSumSelfCPU
+		for _, n := range st.Nodes {
+			cpuDen += val(n.SelfCPUMs)
+		}
+	}
+	for _, n := range st.Nodes {
+		ioDen += val(n.LogicalReads)
+	}
+	for _, n := range st.Nodes {
+		if !hasCounters(n) {
+			continue
+		}
+		var shares []float64
+		if cpuDen > 0 {
+			n.CPUShare = ptr(val(n.SelfCPUMs) / cpuDen)
+			shares = append(shares, *n.CPUShare)
+		}
+		if ioDen > 0 {
+			n.IOShare = ptr(val(n.LogicalReads) / ioDen)
+			shares = append(shares, *n.IOShare)
+		}
+		if len(shares) > 0 {
+			var s float64
+			for _, v := range shares {
+				s += v
+			}
+			n.CombinedShare = ptr(s / float64(len(shares)))
+		}
+	}
+}
+
+// val reads an optional value, nil counting as 0.
+func val(p *float64) float64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}

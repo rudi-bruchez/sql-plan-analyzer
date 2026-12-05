@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -214,6 +215,13 @@ func TestCursorOperations(t *testing.T) {
 	for _, op := range ops {
 		if len(op.Nodes) == 0 {
 			t.Errorf("%s has no nodes", op.Text)
+		}
+	}
+	// A cursor operation costs its own operator tree, not the cursor's
+	// StatementSubTreeCost (which would be counted once per operation).
+	for i, want := range []float64{0.0246729, 0.0165768} {
+		if op := ops[i]; op.EstimatedCost != op.Root().SubtreeCost || math.Abs(op.EstimatedCost-want) > 1e-9 {
+			t.Errorf("%s EstimatedCost = %v, want its root's subtree cost %v", op.Text, op.EstimatedCost, want)
 		}
 	}
 }
