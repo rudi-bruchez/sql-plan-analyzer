@@ -1,0 +1,23 @@
+# Line endings are fixed here so that a Windows checkout (core.autocrlf)
+# does not rewrite source, golden files or the committed front-end build.
+*.go     text eol=lf
+*.ts     text eol=lf
+*.svelte text eol=lf
+*.js     text eol=lf
+*.json   text eol=lf
+*.md     text eol=lf
+*.sql    text eol=lf
+*.yml    text eol=lf
+*.sh     text eol=lf
+*.html   text eol=lf
+*.css    text eol=lf
+
+# Plans are kept byte for byte: some are UTF-16, some have CRLF line
+# endings, and the tests read them as they are.
+*.sqlplan -text
+*.sqplan  -text
+
+*.png binary
+*.ico binary
+*.jpg binary
+*.gif binary
