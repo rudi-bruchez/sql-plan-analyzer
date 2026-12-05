@@ -65,11 +65,14 @@ func TestCompanionTruncated(t *testing.T) {
 	if st.TextSource != "companion" {
 		t.Errorf("TextSource %q, want companion", st.TextSource)
 	}
-	if len(st.Text) != len(full) || st.Text != full {
+	if st.Text != full {
 		t.Errorf("text length %d, want %d (the companion's statement)", len(st.Text), len(full))
 	}
 	if p.CompanionText != companion {
 		t.Errorf("CompanionText not set to the whole file")
+	}
+	if st.TextTruncated {
+		t.Errorf("TextTruncated still set after the companion gave the full text")
 	}
 }
 
@@ -151,5 +154,48 @@ func TestCompanionNotFoundContinues(t *testing.T) {
 	}
 	if got := p.Statements[2].Text; got != "select c\nfrom t3" {
 		t.Errorf("statement 2: text %q", got)
+	}
+}
+
+// matchOne applies companion to a one-statement plan and returns the status
+// and the statement's text.
+func matchOne(text, companion string) (string, string) {
+	p := textPlan(text)
+	res := ApplyCompanion(p, companion)
+	return statusOf(res, 0), p.Statements[0].Text
+}
+
+func TestCompanionPrefersWholeStatement(t *testing.T) {
+	// The second occurrence is spelled differently, to tell which one matched.
+	s, got := matchOne("SELECT a FROM t", "SELECT a FROM t2;\nselect a from t;")
+	if s != "matched" || got != "select a from t" {
+		t.Errorf("got %s %q, want matched \"select a from t\"", s, got)
+	}
+}
+
+func TestCompanionNotExtendedPastText(t *testing.T) {
+	s, got := matchOne("SELECT a FROM t", "SELECT a FROM t WHERE x = 1;")
+	if s == "matched" && got != "SELECT a FROM t" {
+		t.Errorf("matched to %q, a longer statement", got)
+	}
+}
+
+func TestCompanionNoSemicolons(t *testing.T) {
+	s, got := matchOne("SELECT a FROM t", "SELECT a FROM t\nPRINT 'done'\nUPDATE t SET a = 1\n")
+	if s != "matched" || got != "SELECT a FROM t" {
+		t.Errorf("got %s %q, want matched \"SELECT a FROM t\"", s, got)
+	}
+	// Without a separator, the start of the next statement ends a whole
+	// occurrence: the second one here, not the longer first statement.
+	s, got = matchOne("SELECT a FROM t", "SELECT a FROM t WHERE x = 1\nselect a from t\nPRINT 'done'\n")
+	if s != "matched" || got != "select a from t" {
+		t.Errorf("got %s %q, want matched \"select a from t\"", s, got)
+	}
+}
+
+func TestCompanionParameterList(t *testing.T) {
+	s, got := matchOne("(@1 int)SELECT a FROM t WHERE b = @1", "SELECT a FROM t WHERE b = @1;\n")
+	if s != "matched" || got != "SELECT a FROM t WHERE b = @1" {
+		t.Errorf("got %s %q, want matched without the parameter list", s, got)
 	}
 }

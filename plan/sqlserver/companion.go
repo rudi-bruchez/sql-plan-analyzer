@@ -16,8 +16,9 @@ const (
 )
 
 // CompanionResult tells what happened to one statement when a companion
-// .sql file was applied. Statements with no text, and the operations of a
-// cursor, have no result.
+// .sql file was applied. Statements with no text, or no text left after
+// normalization (comments only), and the operations of a cursor, have no
+// result.
 type CompanionResult struct {
 	StatementIndex int
 	Status         string
@@ -35,6 +36,7 @@ func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult {
 	type hit struct {
 		st         *plan.Statement
 		start, end int // in c.text
+		truncated  bool
 	}
 	var hits []hit
 	var res []CompanionResult
@@ -51,20 +53,35 @@ func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult {
 		if needle == "" {
 			continue
 		}
-		k := strings.Index(c.text[cursor:], needle)
-		if k < 0 {
+		// A complete text is matched to a whole statement when the
+		// companion has one; only then to the first occurrence, as a prefix.
+		start := -1
+		if !st.TextTruncated {
+			start = wholeOccurrence(c, sqlText, needle, cursor)
+		}
+		if start < 0 {
+			if k := strings.Index(c.text[cursor:], needle); k >= 0 {
+				start = cursor + k
+			}
+		}
+		if start < 0 {
 			res = append(res, CompanionResult{st.Index, CompanionNotFound})
 			continue
 		}
-		h := hit{st, cursor + k, cursor + k + len(needle)}
+		h := hit{st, start, start + len(needle), st.TextTruncated}
 		hits = append(hits, h)
 		cursor = h.end
 		res = append(res, CompanionResult{st.Index, CompanionMatched})
 	}
-	// A match ends at the end of its statement in the companion: the next
-	// separator (a ; or a GO line), or the start of the next match. The plan
-	// text may be truncated, so the end is searched after the match.
+	// A complete text ends where its match ends. A truncated one runs to
+	// the end of its statement in the companion: the next separator (a ; or
+	// a GO line), or the start of the next match.
 	for i, h := range hits {
+		if !h.truncated {
+			h.st.Text = sqlText[c.pos[h.start]:c.end[h.end-1]]
+			h.st.TextSource = "companion"
+			continue
+		}
 		limit := len(c.text)
 		if i+1 < len(hits) {
 			limit = hits[i+1].start
@@ -78,8 +95,62 @@ func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult {
 		}
 		h.st.Text = sqlText[c.pos[h.start]:c.end[stop-1]]
 		h.st.TextSource = "companion"
+		h.st.TextTruncated = false
 	}
 	return res
+}
+
+// wholeOccurrence returns the first occurrence of needle in c.text at or
+// after from that is a whole statement: followed by a separator, the end of
+// the text, or the start of another statement. It returns -1 when there is
+// none.
+func wholeOccurrence(c normalized, src, needle string, from int) int {
+	for from <= len(c.text) {
+		k := strings.Index(c.text[from:], needle)
+		if k < 0 {
+			return -1
+		}
+		start := from + k
+		e := start + len(needle)
+		if e == len(c.text) || c.sep[e] || statementStart(c, src, e) {
+			return start
+		}
+		from = start + 1
+	}
+	return -1
+}
+
+// statementKeywords are the words a T-SQL statement can start with.
+var statementKeywords = map[string]bool{
+	"alter": true, "backup": true, "begin": true, "bulk": true, "close": true,
+	"commit": true, "create": true, "dbcc": true, "deallocate": true,
+	"declare": true, "delete": true, "deny": true, "drop": true, "end": true,
+	"exec": true, "execute": true, "fetch": true, "grant": true, "if": true,
+	"insert": true, "kill": true, "merge": true, "open": true, "print": true,
+	"raiserror": true, "restore": true, "return": true, "revoke": true,
+	"rollback": true, "save": true, "select": true, "set": true,
+	"throw": true, "truncate": true, "update": true, "use": true,
+	"waitfor": true, "while": true, "with": true,
+}
+
+// statementStart reports whether normalized position e starts a statement:
+// something (whitespace or a comment) separates it from what precedes, and
+// the source word there is a statement keyword.
+func statementStart(c normalized, src string, e int) bool {
+	if c.lit[e] || c.end[e-1] >= c.pos[e] {
+		return false
+	}
+	w := c.pos[e]
+	j := w
+	for j < len(src) && isIdentByte(src[j]) {
+		j++
+	}
+	return statementKeywords[strings.ToLower(src[w:j])]
+}
+
+func isIdentByte(b byte) bool {
+	return b == '_' || b == '@' || b == '#' || b == '$' ||
+		('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z') || ('0' <= b && b <= '9')
 }
 
 // normalizeSQL returns the form in which a statement is searched: comments
