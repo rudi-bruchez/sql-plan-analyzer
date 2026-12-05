@@ -2,6 +2,7 @@ package sqlserver
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
@@ -102,6 +103,32 @@ func TestNoFalseErrorOnExactEstimate(t *testing.T) {
 	}
 	if math.Abs(*n.ErrorFactor-1) > 0.01 {
 		t.Errorf("node 5: ErrorFactor = %v, want 1 +/- 0.01 (rows per execution against EstRows, not totals)", *n.ErrorFactor)
+	}
+
+	// Below one row on both sides. No node of testdata has an estimate and
+	// actual rows per execution both between 0 and 1 (scanned), so this
+	// minimal serial showplan is built here: estimated 0.3 rows per
+	// execution over 10 executions (9 rebinds), and 3 rows over 10 actual
+	// executions, 0.3 per execution. Exact, so the factor is 1, not 3.3.
+	const minimal = `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.6" Build="16.0.4255.2">
+<BatchSequence><Batch><Statements>
+<StmtSimple StatementId="1" StatementText="SELECT 1" StatementType="SELECT"><QueryPlan DegreeOfParallelism="1">
+<RelOp NodeId="0" PhysicalOp="Clustered Index Seek" LogicalOp="Clustered Index Seek" EstimateRows="0.3" EstimateRebinds="9" EstimateRewinds="0">
+<RunTimeInformation><RunTimeCountersPerThread Thread="0" ActualRows="3" ActualExecutions="10"/></RunTimeInformation>
+<IndexScan/>
+</RelOp>
+</QueryPlan></StmtSimple>
+</Statements></Batch></BatchSequence></ShowPlanXML>`
+	p, err := Read(strings.NewReader(minimal), "minimal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := p.Statements[0].Node(0)
+	if m == nil || m.ActualRowsPerExecution == nil || math.Abs(*m.ActualRowsPerExecution-0.3) > 1e-9 || m.EstRows != 0.3 {
+		t.Fatalf("minimal plan: node 0 not read as 0.3 rows per execution against 0.3 estimated")
+	}
+	if m.ErrorFactor == nil || math.Abs(*m.ErrorFactor-1) > 1e-9 {
+		t.Errorf("minimal plan: ErrorFactor = %v, want 1 (0.3 against 0.3, both floored at 1 row)", ptrStr(m.ErrorFactor))
 	}
 }
 

@@ -47,13 +47,14 @@ func computeRows(st *plan.Statement) {
 		// actual over estimated. Comparing totals would report 16x on
 		// nl_spool_dop16 node 5, whose single estimated execution is
 		// replicated on each thread by the lazy spool. The execution count
-		// error (Executions against EstExecutions) is kept apart. Actual
-		// rows per execution are floored at 1 row, as SQL Server never
-		// estimates below 1: an executed operator that returned 0 rows
-		// against an estimate of 1,000,000 shows a 1,000,000x overestimate
-		// instead of no factor at all.
+		// error (Executions against EstExecutions) is kept apart. Both
+		// sides are floored at 1 row per execution: an executed operator
+		// that returned 0 rows against an estimate of 1,000,000 shows a
+		// 1,000,000x overestimate instead of no factor at all, and an inner
+		// side estimated at 0.3 rows per execution that returned 0.3 is
+		// exact, not a 3.3x underestimate.
 		if n.EstRows != 0 {
-			f := max(perExec, 1) / n.EstRows
+			f := max(perExec, 1) / max(n.EstRows, 1)
 			n.ErrorFactor = &f
 		}
 	}
