@@ -167,6 +167,13 @@ type Node struct {
 	SegmentDataBytes *float64 `json:"segmentDataBytes"`
 	DataBytes        *float64 `json:"dataBytes"`
 
+	// Sums over the subtree, for a collapsed subtree of the diagram (spec
+	// 9.4): nil when no operator of the subtree has the value.
+	SegmentLogicalReads  *float64 `json:"segmentLogicalReads"`
+	SegmentCPUShare      *float64 `json:"segmentCpuShare"`
+	SegmentIOShare       *float64 `json:"segmentIoShare"`
+	SegmentCombinedShare *float64 `json:"segmentCombinedShare"`
+
 	LogicalReads    *float64 `json:"logicalReads"`
 	PhysicalReads   *float64 `json:"physicalReads"`
 	ReadAheadReads  *float64 `json:"readAheadReads"`

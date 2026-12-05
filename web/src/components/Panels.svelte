@@ -3,7 +3,7 @@
   // (spec 9.1). The diagram and the tabs are arranged top and bottom
   // (default) or side by side; panels are resizable and collapsible, and
   // the arrangement and sizes are saved in the server's settings (9.2).
-  import { count } from '../lib/format';
+  import Diagram from './Diagram.svelte';
   import { dragSize } from '../lib/resize';
   import { selectedNodeId, setSetting, settings, statement } from '../lib/stores';
 
@@ -63,13 +63,7 @@
           {side ? 'Tabs below' : 'Tabs beside'}
         </button>
       </div>
-      <div class="body placeholder">
-        {#if st}
-          {count(st.nodes.length)} operators{st.nodes.length === 0 ? ': this statement has no operator tree' : ''}
-        {:else}
-          No statement selected.
-        {/if}
-      </div>
+      <Diagram />
     </section>
     <div
       class="splitter v"

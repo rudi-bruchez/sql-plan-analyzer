@@ -165,14 +165,19 @@ export async function openPlan(item: PlanItem): Promise<void> {
 
 let statementRequest = 0;
 
-/** Loads statement n of the current plan in every panel (spec 9.3). */
-export async function openStatement(n: number): Promise<void> {
+/**
+ * Loads statement n of the current plan in every panel (spec 9.3). keep
+ * keeps the selection, when the same statement is laid out again.
+ */
+export async function openStatement(n: number, keep = false): Promise<void> {
   const id = get(currentPlanId);
   if (id === null) return;
   const req = ++statementRequest;
   currentStatementIndex.set(n);
-  selectedNodeId.set(null);
-  pinnedNodeIds.set([]);
+  if (!keep) {
+    selectedNodeId.set(null);
+    pinnedNodeIds.set([]);
+  }
   try {
     const orient = get(settings).orientation === 'ttb' ? 'ttb' : 'rtl';
     const r = await api<StatementResponse>(
@@ -185,6 +190,13 @@ export async function openStatement(n: number): Promise<void> {
       errorMessage.set(message(e));
     }
   }
+}
+
+/** Turns the diagram (spec 9.4): saves the orientation, lays the statement out again. */
+export async function setOrientation(o: 'rtl' | 'ttb'): Promise<void> {
+  setSetting('orientation', o);
+  const n = get(currentStatementIndex);
+  if (n !== null) await openStatement(n, true);
 }
 
 /** Removes a plan from the server's memory, not from the disk. */

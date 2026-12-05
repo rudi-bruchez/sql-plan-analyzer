@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -446,6 +447,51 @@ type StatementResponse struct {
 	Statement   *plan.Statement `json:"statement"`
 	Layout      layout.Result   `json:"layout"`
 	Orientation string          `json:"orientation"`
+	// SpillNodeIDs lists, in increasing order, the operators with a spill
+	// warning (analysis.IsSpill): the diagram's spill badge.
+	SpillNodeIDs []int `json:"spillNodeIds"`
+	// UnderestimatedNodeIDs and OverestimatedNodeIDs list, in increasing
+	// order, the operators whose actual rows per execution are off the
+	// estimate by analysis.EstimateErrorFactor or more (the bound included),
+	// one way or the other: the diagram colors their output edge.
+	UnderestimatedNodeIDs []int `json:"underestimatedNodeIds"`
+	OverestimatedNodeIDs  []int `json:"overestimatedNodeIds"`
+}
+
+// estimateErrors returns the operators of st whose estimate error factor
+// reaches analysis.EstimateErrorFactor, under and over, in increasing order.
+func estimateErrors(st *plan.Statement) (under, over []int) {
+	under, over = []int{}, []int{}
+	for _, n := range st.Nodes {
+		if n.ErrorFactor == nil {
+			continue
+		}
+		switch f := *n.ErrorFactor; {
+		case f >= analysis.EstimateErrorFactor:
+			under = append(under, n.ID)
+		case f <= 1.0/analysis.EstimateErrorFactor:
+			over = append(over, n.ID)
+		}
+	}
+	slices.Sort(under)
+	slices.Sort(over)
+	return under, over
+}
+
+// spillNodes returns the ids of the operators of st with a spill warning,
+// each once, in increasing order.
+func spillNodes(st *plan.Statement) []int {
+	ids := []int{}
+	for _, n := range st.Nodes {
+		for _, w := range n.Warnings {
+			if analysis.IsSpill(w.Kind) {
+				ids = append(ids, n.ID)
+				break
+			}
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 // getStatement answers statement n, its position in the plan's statements
@@ -474,7 +520,15 @@ func (s *Server) getStatement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := e.Plan.Statements[n]
-	writeJSON(w, http.StatusOK, StatementResponse{Statement: st, Layout: layout.Compute(st, o), Orientation: string(o)})
+	under, over := estimateErrors(st)
+	writeJSON(w, http.StatusOK, StatementResponse{
+		Statement:             st,
+		Layout:                layout.Compute(st, o),
+		Orientation:           string(o),
+		SpillNodeIDs:          spillNodes(st),
+		UnderestimatedNodeIDs: under,
+		OverestimatedNodeIDs:  over,
+	})
 }
 
 // getRaw sends the original file as a download, never rendered.

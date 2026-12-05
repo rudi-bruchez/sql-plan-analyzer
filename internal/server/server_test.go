@@ -15,6 +15,7 @@ import (
 	"net/textproto"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -836,6 +837,67 @@ func TestStatementSummarySpills(t *testing.T) {
 	}
 	if st.EstimatedCostShare == nil || *st.EstimatedCostShare != 1 {
 		t.Errorf("estimatedCostShare %v, want 1 for the only statement", st.EstimatedCostShare)
+	}
+}
+
+// TestStatementResponseSpillNodes checks the operators the diagram marks
+// with a spill badge: decided here with analysis.IsSpill, not in the page.
+func TestStatementResponseSpillNodes(t *testing.T) {
+	ts := newTestServer(t)
+	e, err := ts.reg.AddFile(testcorpus.Path(t, "corpus/spilltotempdb.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := ts.do(t, "GET", "/api/v1/plans/"+e.ID+"/statements/0", ts.token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		SpillNodeIDs []int `json:"spillNodeIds"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	// Node 2 (Sort) has SpillToTempDb and SortSpillDetails, listed once;
+	// node 3 has ColumnsWithNoStatistics, a warning but no spill.
+	if len(resp.SpillNodeIDs) != 1 || resp.SpillNodeIDs[0] != 2 {
+		t.Errorf("spillNodeIds %v, want [2]", resp.SpillNodeIDs)
+	}
+	// A statement without spills answers an empty list, not null.
+	rec = ts.do(t, "GET", "/api/v1/plans/1/statements/0", ts.token, nil)
+	if !strings.Contains(rec.Body.String(), `"spillNodeIds":[]`) {
+		t.Errorf("row_par16: want \"spillNodeIds\":[] in the response")
+	}
+}
+
+// TestStatementResponseEstimateErrors checks the operators whose output
+// edge the diagram colors: estimate off by analysis.EstimateErrorFactor or
+// more, either way, the bound included.
+func TestStatementResponseEstimateErrors(t *testing.T) {
+	ts := newTestServer(t)
+	e, err := ts.reg.AddFile(testcorpus.Path(t, "corpus/batch_hash_table_build.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := ts.do(t, "GET", "/api/v1/plans/"+e.ID+"/statements/0", ts.token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Under []int `json:"underestimatedNodeIds"`
+		Over  []int `json:"overestimatedNodeIds"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	// Node 6 (Parallelism) returned 12 times its estimate. Node 182 (Batch
+	// Hash Table Build) has a factor of exactly 0.1, on the bound.
+	wantOver := []int{0, 2, 11, 20, 25, 38, 47, 56, 65, 78, 89, 100, 111, 135, 164, 171, 182}
+	if !slices.Equal(resp.Under, []int{6}) {
+		t.Errorf("underestimatedNodeIds %v, want [6]", resp.Under)
+	}
+	if !slices.Equal(resp.Over, wantOver) {
+		t.Errorf("overestimatedNodeIds %v, want %v", resp.Over, wantOver)
 	}
 }
 

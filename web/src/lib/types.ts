@@ -106,6 +106,11 @@ export interface Node {
   segmentRows: number | null;
   segmentDataBytes: number | null;
   dataBytes: number | null;
+  /** Sums over the subtree, for a collapsed subtree; null when no node of it has the value. */
+  segmentLogicalReads: number | null;
+  segmentCpuShare: number | null;
+  segmentIoShare: number | null;
+  segmentCombinedShare: number | null;
 
   logicalReads: number | null;
   physicalReads: number | null;
@@ -291,6 +296,11 @@ export interface StatementResponse {
   statement: Statement;
   layout: LayoutResult;
   orientation: Orientation;
+  /** Operators with a spill warning, decided by the server. */
+  spillNodeIds: number[];
+  /** Operators whose estimate is off by a factor of 10 or more, each way. */
+  underestimatedNodeIds: number[];
+  overestimatedNodeIds: number[];
 }
 
 export interface PlanItem {

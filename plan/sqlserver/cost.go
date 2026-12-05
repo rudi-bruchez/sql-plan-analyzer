@@ -59,6 +59,7 @@ func computeCosts(st *plan.Statement) {
 	for _, n := range st.Nodes {
 		n.OwnCost, n.CPUShare, n.IOShare, n.CombinedShare = nil, nil, nil, nil
 		n.SegmentCPUMs, n.SegmentElapsedMs, n.SegmentRows, n.SegmentDataBytes, n.DataBytes = nil, nil, nil, nil, nil
+		n.SegmentLogicalReads, n.SegmentCPUShare, n.SegmentIOShare, n.SegmentCombinedShare = nil, nil, nil, nil
 	}
 
 	// Own estimated cost: subtree cost minus the children's, floored at
@@ -106,6 +107,32 @@ func computeCosts(st *plan.Statement) {
 	if times {
 		computeShares(st)
 	}
+	if root := st.Root(); root != nil {
+		sumSubtree(root, func(n *plan.Node) **float64 { return &n.LogicalReads }, func(n *plan.Node) **float64 { return &n.SegmentLogicalReads })
+		sumSubtree(root, func(n *plan.Node) **float64 { return &n.CPUShare }, func(n *plan.Node) **float64 { return &n.SegmentCPUShare })
+		sumSubtree(root, func(n *plan.Node) **float64 { return &n.IOShare }, func(n *plan.Node) **float64 { return &n.SegmentIOShare })
+		sumSubtree(root, func(n *plan.Node) **float64 { return &n.CombinedShare }, func(n *plan.Node) **float64 { return &n.SegmentCombinedShare })
+	}
+}
+
+// sumSubtree sets the segment field of n and its descendants to the sum of
+// the own field over the subtree, nil when no node of the subtree has it.
+// Shares add up: every node's share has the same denominator.
+func sumSubtree(n *plan.Node, own, seg func(*plan.Node) **float64) {
+	var sum *float64
+	if v := *own(n); v != nil {
+		sum = ptr(*v)
+	}
+	for _, c := range n.Children {
+		sumSubtree(c, own, seg)
+		if v := *seg(c); v != nil {
+			if sum == nil {
+				sum = ptr(0)
+			}
+			*sum += *v
+		}
+	}
+	*seg(n) = sum
 }
 
 // segments fills SegmentCPUMs, SegmentRows and SegmentDataBytes of n and its

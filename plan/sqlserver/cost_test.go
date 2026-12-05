@@ -164,6 +164,56 @@ func TestSegmentElapsedSerialOnly(t *testing.T) {
 	}
 }
 
+// TestSegmentSumsAdditive checks the subtree sums the diagram shows on a
+// collapsed subtree (spec 9.4): each is the node's own value plus its
+// children's sums, nil only when no node of the subtree has the value.
+func TestSegmentSumsAdditive(t *testing.T) {
+	type pair struct {
+		name     string
+		own, seg func(*plan.Node) *float64
+	}
+	pairs := []pair{
+		{"logical reads", func(n *plan.Node) *float64 { return n.LogicalReads }, func(n *plan.Node) *float64 { return n.SegmentLogicalReads }},
+		{"CPU share", func(n *plan.Node) *float64 { return n.CPUShare }, func(n *plan.Node) *float64 { return n.SegmentCPUShare }},
+		{"I/O share", func(n *plan.Node) *float64 { return n.IOShare }, func(n *plan.Node) *float64 { return n.SegmentIOShare }},
+		{"combined share", func(n *plan.Node) *float64 { return n.CombinedShare }, func(n *plan.Node) *float64 { return n.SegmentCombinedShare }},
+	}
+	checked := 0
+	for _, f := range testcorpus.Files(t) {
+		p := readFile(t, f)
+		for _, st := range p.Statements {
+			for _, n := range st.Nodes {
+				for _, pr := range pairs {
+					want, any := val(pr.own(n)), pr.own(n) != nil
+					for _, c := range n.Children {
+						want += val(pr.seg(c))
+						any = any || pr.seg(c) != nil
+					}
+					got := pr.seg(n)
+					if (got != nil) != any || math.Abs(val(got)-want) > 1e-9 {
+						t.Errorf("%s st%d node %d segment %s = %s, want %v (present %v)", filepath.Base(f), st.Index, n.ID, pr.name, show(got), want, any)
+					}
+				}
+				checked++
+			}
+		}
+	}
+	if checked < 100 {
+		t.Errorf("only %d nodes checked", checked)
+	}
+	// row_par16: node 11 (Repartition Streams) and node 12 (Compute Scalar)
+	// read nothing; the subtree's reads are those of node 13, the scan of
+	// big, 30549 logical reads.
+	st := onlyStatement(t, testcorpus.Path(t, "lab/panel1/row_par16.sqlplan"))
+	if n := mustNode(t, st, 11); !near(n.SegmentLogicalReads, 30549, 1e-9) {
+		t.Errorf("row_par16 node 11 SegmentLogicalReads = %s, want 30549", show(n.SegmentLogicalReads))
+	}
+	if n := mustNode(t, st, 11); !near(n.SegmentCPUShare, val(n.CPUShare)+val(mustNode(t, st, 13).CPUShare), 1e-12) {
+		t.Errorf("row_par16 node 11 SegmentCPUShare = %s", show(n.SegmentCPUShare))
+	}
+	t.Logf("%d nodes checked", checked)
+}
+
 func TestSegmentCPUAdditive(t *testing.T) {
 	checked := 0
 	for _, f := range testcorpus.Files(t) {
