@@ -68,19 +68,24 @@ type Statement struct {
 	// UnattributedCPUShare is the unattributed CPU over CpuTime, the rest
 	// of the CPU share column (spec 8.1.5); nil when the share basis is not
 	// CpuTime or there is no unattributed CPU row.
-	UnattributedCPUShare *float64       `json:"unattributedCpuShare"`
-	CountersInconsistent bool           `json:"countersInconsistent"`
-	ArithmeticWarning    bool           `json:"arithmeticWarning"`
-	ShareBasis           string         `json:"shareBasis"`
-	Attributes           []Attribute    `json:"attributes"`
-	Waits                []Wait         `json:"waits"`
-	Memory               *MemoryGrant   `json:"memory"`
-	StatsUsage           []StatsUsage   `json:"statsUsage"`
-	Parameters           []Parameter    `json:"parameters"`
-	MissingIndexes       []MissingIndex `json:"missingIndexes"`
-	Warnings             []Warning      `json:"warnings"`
-	Findings             []Finding      `json:"findings"`
-	Tabs                 Tabs           `json:"tabs"`
+	UnattributedCPUShare *float64 `json:"unattributedCpuShare"`
+	// UnattributedCPUListed: the unattributed CPU row is shown (Top
+	// Operations, Overview, text output): counters consistent and the value
+	// at least 0. A small negative value from rounding is never shown
+	// (spec 8.1.2).
+	UnattributedCPUListed bool           `json:"unattributedCpuListed"`
+	CountersInconsistent  bool           `json:"countersInconsistent"`
+	ArithmeticWarning     bool           `json:"arithmeticWarning"`
+	ShareBasis            string         `json:"shareBasis"`
+	Attributes            []Attribute    `json:"attributes"`
+	Waits                 []Wait         `json:"waits"`
+	Memory                *MemoryGrant   `json:"memory"`
+	StatsUsage            []StatsUsage   `json:"statsUsage"`
+	Parameters            []Parameter    `json:"parameters"`
+	MissingIndexes        []MissingIndex `json:"missingIndexes"`
+	Warnings              []Warning      `json:"warnings"`
+	Findings              []Finding      `json:"findings"`
+	Tabs                  Tabs           `json:"tabs"`
 }
 
 // NewStatement returns a statement with ParentIndex -1 and empty slices.
@@ -174,6 +179,18 @@ type Node struct {
 	SegmentRows      *float64 `json:"segmentRows"`
 	SegmentDataBytes *float64 `json:"segmentDataBytes"`
 	DataBytes        *float64 `json:"dataBytes"`
+
+	// Data volume shares (spec 9.7): the node's value over the sum of that
+	// value over the statement's operators; nil when the value is unknown or
+	// the sum is 0. The segment shares are the sums of these over the
+	// subtree, so they have the same denominators and add up.
+	ActualRowsShare       *float64 `json:"actualRowsShare"`
+	RowsReadShare         *float64 `json:"rowsReadShare"`
+	DataBytesShare        *float64 `json:"dataBytesShare"`
+	SegmentRowsShare      *float64 `json:"segmentRowsShare"`
+	SegmentRowsRead       *float64 `json:"segmentRowsRead"`
+	SegmentRowsReadShare  *float64 `json:"segmentRowsReadShare"`
+	SegmentDataBytesShare *float64 `json:"segmentDataBytesShare"`
 
 	// Sums over the subtree, for a collapsed subtree of the diagram (spec
 	// 9.4): nil when no operator of the subtree has the value.

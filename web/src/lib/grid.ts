@@ -33,6 +33,19 @@ export function sortRows<T>(rows: T[], key: keyof T, dir: Dir): T[] {
 }
 
 const comparison = /^\s*(>=|<=|>|<|=)\s*(-?[\d.,]+)\s*$/;
+const startsWithComparison = /^\s*(>=|<=|>|<|=)/;
+
+/**
+ * Why a filter cannot be applied, or null: a filter that starts with a
+ * comparison but has no number after it (">1.2.3", ">abc") is not applied,
+ * and the grid shows this hint rather than an empty result.
+ */
+export function filterProblem(f: string): string | null {
+  if (!startsWithComparison.test(f)) return null;
+  const m = comparison.exec(f);
+  if (m && Number.isFinite(Number(m[2].replace(/,/g, '')))) return null;
+  return `"${f.trim()}" is not a comparison with a number (for example >100, <=5, =0); not applied`;
+}
 
 /** Whether a cell matches a filter: text contained, case-insensitively; ">100" and the like compare a number. */
 function matchesFilter(v: Cell, f: string): boolean {
@@ -59,7 +72,7 @@ function matchesFilter(v: Cell, f: string): boolean {
 
 /** The rows that match every non-empty filter, by column key. */
 export function filterRows<T>(rows: T[], filters: Record<string, string>): T[] {
-  const active = Object.entries(filters).filter(([, f]) => f.trim() !== '');
+  const active = Object.entries(filters).filter(([, f]) => f.trim() !== '' && filterProblem(f) === null);
   if (active.length === 0) return rows;
   return rows.filter((r) => active.every(([k, f]) => matchesFilter((r as Record<string, Cell>)[k], f.trim())));
 }
@@ -73,4 +86,16 @@ export function cellText(v: Cell): string {
 /** The rows as tab-separated text, one line per row, the given columns in order. */
 export function toTSV<T>(rows: T[], columns: (keyof T)[]): string {
   return rows.map((r) => columns.map((c) => cellText(r[c])).join('\t')).join('\n');
+}
+
+/**
+ * The width of a numeric cell's bar, in percent. A share column draws the
+ * share itself (0.3 is 30 %); another numeric column draws its value over
+ * the largest of the column, given as max.
+ */
+export function barPercent(isShare: boolean, value: number | null, max: number): number {
+  if (value === null || !Number.isFinite(value)) return 0;
+  if (isShare) return Math.min(100, Math.max(0, value * 100));
+  if (!(max > 0)) return 0;
+  return Math.min(100, (Math.abs(value) / max) * 100);
 }

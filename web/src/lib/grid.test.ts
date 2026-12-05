@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterRows, sortRows, toTSV } from './grid';
+import { barPercent, filterProblem, filterRows, sortRows, toTSV } from './grid';
 
 describe('sortRows', () => {
   const rows = [{ v: 3 }, { v: null }, { v: 1 }, { v: 2 }];
@@ -32,5 +32,30 @@ describe('toTSV', () => {
   });
   it('writes one line per row', () => {
     expect(toTSV([{ a: 1 }, { a: 2 }], ['a'])).toBe('1\n2');
+  });
+});
+
+describe('filterProblem', () => {
+  it('flags a comparison without a number and the grid does not apply it', () => {
+    expect(filterProblem('>1.2.3')).not.toBeNull();
+    expect(filterProblem('> abc')).not.toBeNull();
+    expect(filterProblem('>100')).toBeNull();
+    expect(filterProblem('<= 1,000')).toBeNull();
+    expect(filterProblem('hash')).toBeNull();
+    const rows = [{ v: 1 }, { v: 200 }];
+    expect(filterRows(rows, { v: '>1.2.3' })).toHaveLength(2);
+    expect(filterRows(rows, { v: '>100' }).map((r) => r.v)).toEqual([200]);
+  });
+});
+
+describe('barPercent', () => {
+  it('draws a share from the share itself, not from the column maximum', () => {
+    expect(barPercent(true, 0.3, 0.3)).toBe(30);
+    expect(barPercent(true, 1.2, 0)).toBe(100);
+    expect(barPercent(true, null, 1)).toBe(0);
+  });
+  it('draws another value over the column maximum', () => {
+    expect(barPercent(false, 50, 200)).toBe(25);
+    expect(barPercent(false, 5, 0)).toBe(0);
   });
 });

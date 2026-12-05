@@ -10,7 +10,7 @@
   import { untrack } from 'svelte';
   import { bytes, count, ms, num, share } from '../lib/format';
   import { factor } from '../lib/diagram';
-  import { cellText, toTSV, type Dir } from '../lib/grid';
+  import { barPercent, cellText, filterProblem, toTSV, type Dir } from '../lib/grid';
   import { selectedNodeId, setSetting, settings } from '../lib/stores';
   import type { Column, Row } from '../lib/topops';
   import ColumnChooser from './ColumnChooser.svelte';
@@ -80,15 +80,22 @@
     ),
   );
 
+  // A share column's bar is the share itself; another column's is its
+  // magnitude over the column's largest.
   function bar(c: Column, v: unknown): number {
-    const m = maxima.get(c.key) ?? 0;
-    const x = magnitude(c, v);
-    if (x === null || m <= 0) return 0;
-    return Math.min(100, (x / m) * 100);
+    if (c.format === 'share') return barPercent(true, typeof v === 'number' ? v : null, 0);
+    return barPercent(false, magnitude(c, v), maxima.get(c.key) ?? 0);
   }
 
+  const problems = $derived(
+    shown
+      .map((c) => [c.label, filterProblem(filters[c.key] ?? '')] as const)
+      .filter(([, p]) => p !== null)
+      .map(([l, p]) => `${l}: ${p}`),
+  );
+
   function show(c: Column, v: unknown): string {
-    if (v === null || v === undefined) return c.format === 'text' || c.format === 'flag' ? '' : 'n/a';
+    if (v === null || v === undefined) return c.format === 'text' || c.format === 'flag' || c.format === 'id' ? '' : 'n/a';
     switch (c.format) {
       case 'ms':
         return ms(v as number);
@@ -181,6 +188,9 @@
     <button type="button" onclick={copyGrid} title="Copy the whole grid, with its header, as tab-separated text">Copy grid</button>
     {#if copied}<span class="copied" role="status">{copied}</span>{/if}
   </div>
+  {#each problems as p (p)}
+    <div class="hint" role="status">Filter {p}.</div>
+  {/each}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div class="scroll" tabindex="0" role="region" aria-label="Grid" onkeydown={keydown}>
     <table>
@@ -206,6 +216,7 @@
                 aria-label="Filter {c.label}"
                 placeholder="filter"
                 title={NUMERIC.has(c.format) ? 'Text, or a comparison: >100, <=5, =0' : 'Text contained, any case'}
+                class:bad={filterProblem(filters[c.key] ?? '') !== null}
                 value={filters[c.key] ?? ''}
                 oninput={(e) => onfilter({ ...filters, [c.key]: (e.currentTarget as HTMLInputElement).value })}
               />
@@ -290,6 +301,14 @@
   .muted {
     margin-left: 0.3rem;
     font-size: 0.72rem;
+  }
+  .hint {
+    color: var(--warn);
+    font-size: 0.75rem;
+    padding: 0.1rem 0;
+  }
+  .filters input.bad {
+    outline: 1px solid var(--warn);
   }
   .scroll {
     flex: 1;

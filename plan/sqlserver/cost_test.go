@@ -275,3 +275,58 @@ func TestUnattributedCPUShare(t *testing.T) {
 		t.Errorf("CPU shares with the unattributed row sum to %v, want 1", sum)
 	}
 }
+
+// TestVolumeShares: actual rows, rows read and data size over their sums
+// over the statement's operators (spec 9.7); segment shares are subtree
+// sums, so the root's is 1.
+func TestVolumeShares(t *testing.T) {
+	st := onlyStatement(t, testcorpus.Path(t, "lab/panel1/row_par16.sqlplan"))
+	type field struct {
+		name  string
+		value func(*plan.Node) *float64
+		share func(*plan.Node) *float64
+		seg   func(*plan.Node) *float64
+	}
+	fields := []field{
+		{"actual rows", func(n *plan.Node) *float64 { return n.ActualTotalRows }, func(n *plan.Node) *float64 { return n.ActualRowsShare }, func(n *plan.Node) *float64 { return n.SegmentRowsShare }},
+		{"rows read", func(n *plan.Node) *float64 { return n.RowsRead }, func(n *plan.Node) *float64 { return n.RowsReadShare }, func(n *plan.Node) *float64 { return n.SegmentRowsReadShare }},
+		{"data size", func(n *plan.Node) *float64 { return n.DataBytes }, func(n *plan.Node) *float64 { return n.DataBytesShare }, func(n *plan.Node) *float64 { return n.SegmentDataBytesShare }},
+	}
+	for _, f := range fields {
+		var sum float64
+		for _, n := range st.Nodes {
+			if v := f.value(n); v != nil {
+				sum += *v
+			}
+		}
+		if sum <= 0 {
+			t.Fatalf("%s: sum %v, want > 0 on row_par16", f.name, sum)
+		}
+		for _, n := range st.Nodes {
+			v, s := f.value(n), f.share(n)
+			if v == nil {
+				if s != nil {
+					t.Errorf("%s node %d: share %v without a value", f.name, n.ID, *s)
+				}
+				continue
+			}
+			if !near(s, *v/sum, 1e-12) {
+				t.Errorf("%s node %d: share %s, want %v", f.name, n.ID, show(s), *v/sum)
+			}
+		}
+		if !near(f.seg(st.Root()), 1, 1e-9) {
+			t.Errorf("%s: root segment share %s, want 1", f.name, show(f.seg(st.Root())))
+		}
+	}
+	if n := mustNode(t, st, 13); !near(n.SegmentRowsRead, *n.RowsRead, 1e-9) {
+		t.Errorf("node 13 SegmentRowsRead = %s, want its own rows read", show(n.SegmentRowsRead))
+	}
+	// An estimated plan has no actual rows: no actual rows share.
+	for _, est := range readFile(t, testcorpus.Path(t, "lab/panel1/txt_est.xml")).Statements {
+		for _, n := range est.Nodes {
+			if n.ActualRowsShare != nil || n.SegmentRowsShare != nil {
+				t.Errorf("estimated plan statement %d node %d: actual rows share set", est.ID, n.ID)
+			}
+		}
+	}
+}

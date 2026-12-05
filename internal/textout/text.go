@@ -251,7 +251,7 @@ func timing(o *out, st *plan.Statement) {
 	case st.CountersInconsistent:
 		o.line("The counters are inconsistent: operator counters exceed the statement totals.")
 		o.line("CPU not reported by any operator: not shown. CPU shares use the sum of self CPU as their basis.")
-	case st.UnattributedCPUMs != nil && *st.UnattributedCPUMs >= 0:
+	case st.UnattributedCPUListed && st.UnattributedCPUMs != nil:
 		o.line("CPU not reported by any operator: %s (measured)", ms(*st.UnattributedCPUMs))
 	}
 	if st.ArithmeticWarning {
@@ -329,7 +329,7 @@ func topOperators(o *out, st *plan.Statement, top int) {
 	if noShareBasis(st) {
 		o.line("Shares: not available (no CPU time and no logical reads to divide by).")
 	}
-	if !st.CountersInconsistent && st.UnattributedCPUMs != nil && *st.UnattributedCPUMs >= 0 {
+	if st.UnattributedCPUListed && st.UnattributedCPUMs != nil {
 		line := "CPU not reported by any operator: " + ms(*st.UnattributedCPUMs)
 		if st.UnattributedCPUShare != nil {
 			line += ", CPU share " + pct(*st.UnattributedCPUShare)
@@ -478,11 +478,9 @@ func topSegments(o *out, st *plan.Statement, top int) {
 
 func dataVolume(o *out, st *plan.Statement, top int) {
 	nodes := []*plan.Node{}
-	var total float64
 	for _, n := range st.Nodes {
 		if n.DataBytes != nil && *n.DataBytes > 0 {
 			nodes = append(nodes, n)
-			total += *n.DataBytes
 		}
 	}
 	sort.SliceStable(nodes, func(i, j int) bool { return *nodes[i].DataBytes > *nodes[j].DataBytes })
@@ -498,7 +496,7 @@ func dataVolume(o *out, st *plan.Statement, top int) {
 		if n.ActualTotalRows != nil {
 			rows = count(*n.ActualTotalRows) + " rows (measured)"
 		}
-		line := fmt.Sprintf("%d. node %d %s: %s, data %s (%s of the summed operator output)", i+1, n.ID, opName(n), rows, bytesStr(*n.DataBytes), pct(*n.DataBytes/total))
+		line := fmt.Sprintf("%d. node %d %s: %s, data %s (%s of the summed operator output)", i+1, n.ID, opName(n), rows, bytesStr(*n.DataBytes), optPct(n.DataBytesShare))
 		if n.RowsRead != nil {
 			line += ", rows read " + count(*n.RowsRead)
 		}

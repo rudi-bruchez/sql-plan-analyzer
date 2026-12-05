@@ -438,3 +438,49 @@ func TestExchangeWaitListed(t *testing.T) {
 		}
 	}
 }
+
+// syntheticTimes is synthetic with a QueryTimeStats of the given CPU and
+// elapsed times.
+func syntheticTimes(t *testing.T, root string, cpuMs, elapsedMs int) *plan.Statement {
+	t.Helper()
+	doc := fmt.Sprintf(`<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.6" Build="16.0.4255.2"><BatchSequence><Batch><Statements><StmtSimple StatementId="1" StatementText="select 1" StatementType="SELECT"><QueryPlan DegreeOfParallelism="1"><QueryTimeStats CpuTime="%d" ElapsedTime="%d"/>`, cpuMs, elapsedMs) +
+		root + `</QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
+	p, err := Read(strings.NewReader(doc), "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Statements) != 1 || p.Statements[0].Type != plan.PlanActual {
+		t.Fatalf("synthetic plan: want one actual statement")
+	}
+	return p.Statements[0]
+}
+
+// TestUnattributedCPUListed: a negative unattributed CPU within rounding is
+// kept as a value but never listed (spec 8.1.2, "never a negative value");
+// 0 and above are listed.
+func TestUnattributedCPUListed(t *testing.T) {
+	op := relOp(0, "Sort", "Row", []tc{{0, 10, 10}})
+	for _, c := range []struct {
+		cpu    int
+		want   float64
+		listed bool
+	}{{9, -1, false}, {10, 0, true}, {12, 2, true}} {
+		st := syntheticTimes(t, op, c.cpu, 10)
+		if st.CountersInconsistent {
+			t.Fatalf("CpuTime %d: counters inconsistent, want consistent (within the 1 ms tolerance)", c.cpu)
+		}
+		if !near(st.UnattributedCPUMs, c.want, 1e-9) {
+			t.Errorf("CpuTime %d: UnattributedCPUMs = %s, want %v", c.cpu, show(st.UnattributedCPUMs), c.want)
+		}
+		if st.UnattributedCPUListed != c.listed {
+			t.Errorf("CpuTime %d: UnattributedCPUListed = %v, want %v", c.cpu, st.UnattributedCPUListed, c.listed)
+		}
+		if !c.listed && st.UnattributedCPUShare != nil {
+			t.Errorf("CpuTime %d: UnattributedCPUShare = %v, want nil when not listed", c.cpu, *st.UnattributedCPUShare)
+		}
+	}
+	// Inconsistent counters: never listed.
+	if st := statementByID(t, "corpus/spilltotempdb.sqlplan", 1); st.CountersInconsistent && st.UnattributedCPUListed {
+		t.Errorf("spilltotempdb: inconsistent counters but the unattributed CPU is listed")
+	}
+}

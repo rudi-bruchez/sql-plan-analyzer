@@ -161,6 +161,7 @@ func maxValue(per map[int]float64) (float64, bool) {
 // these fields is nil or false.
 func computeSelfTimes(st *plan.Statement) {
 	st.UnattributedCPUMs, st.CountersInconsistent, st.ArithmeticWarning = nil, false, false
+	st.UnattributedCPUListed = false
 	for _, n := range st.Nodes {
 		n.SelfElapsedMs, n.SelfCPUMs, n.ExchangeRawElapsedMs, n.UnexplainedExchangeWaitMs = nil, nil, nil, nil
 		n.ExchangeWaitListed = false
@@ -236,6 +237,7 @@ func computeSelfTimes(st *plan.Statement) {
 		}
 		u := *st.CPUMs - sum
 		st.UnattributedCPUMs = &u
+		st.UnattributedCPUListed = u >= 0
 		if u < -tol {
 			st.ArithmeticWarning = true
 		}

@@ -9,6 +9,10 @@ import type { Finding, Node, Statement } from './types';
 
 export type RowKind = 'operator' | 'unattributed' | 'exchangeWait' | 'segment';
 
+/** The basis of the measured cost share (spec 8.1.5), chosen by the reader. */
+export type CostBasis = 'cpu' | 'io' | 'combined';
+export const DEFAULT_COST_BASIS: CostBasis = 'combined';
+
 export interface Row {
   key: string;
   kind: RowKind;
@@ -29,6 +33,12 @@ export interface Row {
   cpuShare: number | null;
   ioShare: number | null;
   combinedShare: number | null;
+  /**
+   * The measured cost share on the chosen basis (cpuShare, ioShare or
+   * combinedShare; the segment ones on a segment row): the share shown next
+   * to self elapsed, since spec 8.1.5 makes every share the same number.
+   */
+  share: number | null;
   exchangeRawElapsedMs: number | null;
   unexplainedWaitMs: number | null;
   executions: number | null;
@@ -52,6 +62,9 @@ export interface Row {
   avgRowSize: number | null;
   tableCardinality: number | null;
   dataBytes: number | null;
+  actualRowsShare: number | null;
+  rowsReadShare: number | null;
+  dataBytesShare: number | null;
   ownCost: number | null;
   subtreeCost: number | null;
 
@@ -63,6 +76,10 @@ export interface Row {
   segmentCpuShare: number | null;
   segmentIoShare: number | null;
   segmentCombinedShare: number | null;
+  segmentRowsShare: number | null;
+  segmentRowsRead: number | null;
+  segmentRowsReadShare: number | null;
+  segmentDataBytesShare: number | null;
 
   /** Segments folded under this one (segment rows only). */
   folded: number[];
@@ -102,6 +119,7 @@ const EMPTY: Omit<Row, 'key' | 'kind' | 'nodeId' | 'operator'> = {
   cpuShare: null,
   ioShare: null,
   combinedShare: null,
+  share: null,
   exchangeRawElapsedMs: null,
   unexplainedWaitMs: null,
   executions: null,
@@ -124,6 +142,9 @@ const EMPTY: Omit<Row, 'key' | 'kind' | 'nodeId' | 'operator'> = {
   avgRowSize: null,
   tableCardinality: null,
   dataBytes: null,
+  actualRowsShare: null,
+  rowsReadShare: null,
+  dataBytesShare: null,
   ownCost: null,
   subtreeCost: null,
   segmentElapsedMs: null,
@@ -134,12 +155,21 @@ const EMPTY: Omit<Row, 'key' | 'kind' | 'nodeId' | 'operator'> = {
   segmentCpuShare: null,
   segmentIoShare: null,
   segmentCombinedShare: null,
+  segmentRowsShare: null,
+  segmentRowsRead: null,
+  segmentRowsReadShare: null,
+  segmentDataBytesShare: null,
   folded: [],
   depth: 0,
   hasChildren: false,
 };
 
-function nodeRow(n: Node, kind: RowKind, spill: Set<number>): Row {
+function costShare(n: Node, basis: CostBasis, segment: boolean): number | null {
+  if (segment) return basis === 'cpu' ? n.segmentCpuShare : basis === 'io' ? n.segmentIoShare : n.segmentCombinedShare;
+  return basis === 'cpu' ? n.cpuShare : basis === 'io' ? n.ioShare : n.combinedShare;
+}
+
+function nodeRow(n: Node, kind: RowKind, spill: Set<number>, basis: CostBasis = DEFAULT_COST_BASIS): Row {
   return {
     ...EMPTY,
     key: `${kind}:${n.id}`,
@@ -158,6 +188,7 @@ function nodeRow(n: Node, kind: RowKind, spill: Set<number>): Row {
     cpuShare: n.cpuShare,
     ioShare: n.ioShare,
     combinedShare: n.combinedShare,
+    share: costShare(n, basis, kind === 'segment'),
     exchangeRawElapsedMs: n.exchangeRawElapsedMs,
     unexplainedWaitMs: n.unexplainedExchangeWaitMs,
     executions: n.executions,
@@ -180,6 +211,9 @@ function nodeRow(n: Node, kind: RowKind, spill: Set<number>): Row {
     avgRowSize: n.avgRowSize,
     tableCardinality: n.tableCardinality,
     dataBytes: n.dataBytes,
+    actualRowsShare: n.actualRowsShare,
+    rowsReadShare: n.rowsReadShare,
+    dataBytesShare: n.dataBytesShare,
     ownCost: n.ownCost,
     subtreeCost: n.subtreeCost,
     segmentElapsedMs: n.segmentElapsedMs,
@@ -190,6 +224,10 @@ function nodeRow(n: Node, kind: RowKind, spill: Set<number>): Row {
     segmentCpuShare: n.segmentCpuShare,
     segmentIoShare: n.segmentIoShare,
     segmentCombinedShare: n.segmentCombinedShare,
+    segmentRowsShare: n.segmentRowsShare,
+    segmentRowsRead: n.segmentRowsRead,
+    segmentRowsReadShare: n.segmentRowsReadShare,
+    segmentDataBytesShare: n.segmentDataBytesShare,
   };
 }
 
@@ -200,10 +238,12 @@ function nodeRow(n: Node, kind: RowKind, spill: Set<number>): Row {
  * each exchange Go marked as listed (above 10 % of the statement elapsed),
  * with the wait in the self elapsed column so that it ranks by that value.
  */
-export function operatorRows(st: Statement, spillNodeIds: number[] = []): Row[] {
+export function operatorRows(st: Statement, spillNodeIds: number[] = [], basis: CostBasis = DEFAULT_COST_BASIS): Row[] {
   const spill = new Set(spillNodeIds);
-  const rows = st.nodes.map((n) => nodeRow(n, 'operator', spill));
-  if (st.unattributedCpuMs !== null && !st.countersInconsistent) {
+  const rows = st.nodes.map((n) => nodeRow(n, 'operator', spill, basis));
+  // Go decides whether the row is shown (never a negative value, never on
+  // inconsistent counters): the text output reads the same flag.
+  if (st.unattributedCpuListed && st.unattributedCpuMs !== null) {
     rows.push({
       ...EMPTY,
       key: 'unattributed',
@@ -212,6 +252,9 @@ export function operatorRows(st: Statement, spillNodeIds: number[] = []): Row[] 
       operator: 'CPU not reported by any operator',
       selfCpuMs: st.unattributedCpuMs,
       cpuShare: st.unattributedCpuShare,
+      // Its share is the rest of the CPU column only: on another basis the
+      // row has none.
+      share: basis === 'cpu' ? st.unattributedCpuShare : null,
     });
   }
   for (const n of st.nodes) {
@@ -244,6 +287,10 @@ export const SEGMENT_KEYS = [
   'segmentCpuShare',
   'segmentIoShare',
   'segmentCombinedShare',
+  'segmentRowsShare',
+  'segmentRowsRead',
+  'segmentRowsReadShare',
+  'segmentDataBytesShare',
   'subtreeCost',
 ] as const;
 export type SegmentKey = (typeof SEGMENT_KEYS)[number];
@@ -272,9 +319,17 @@ export const SEGMENT_FOLD = 1.1;
  * listed in the parent's folded. key is the sort metric; a key that is not
  * a segment metric (a text column) folds by the default metric.
  */
-export function segmentRows(st: Statement, key?: string, spillNodeIds: number[] = []): Row[] {
+export function segmentRows(
+  st: Statement,
+  key?: string,
+  spillNodeIds: number[] = [],
+  basis: CostBasis = DEFAULT_COST_BASIS,
+): Row[] {
   const spill = new Set(spillNodeIds);
-  const k: SegmentKey = (SEGMENT_KEYS as readonly string[]).includes(key ?? '') ? (key as SegmentKey) : defaultSegmentKey(st);
+  // The share column folds by the segment share of the chosen basis.
+  const asKey =
+    key === 'share' ? ({ cpu: 'segmentCpuShare', io: 'segmentIoShare', combined: 'segmentCombinedShare' } as const)[basis] : key;
+  const k: SegmentKey = (SEGMENT_KEYS as readonly string[]).includes(asKey ?? '') ? (asKey as SegmentKey) : defaultSegmentKey(st);
   const byId = new Map(st.nodes.map((n) => [n.id, n]));
   const folded = new Set<number>();
   for (const n of st.nodes) {
@@ -284,7 +339,7 @@ export function segmentRows(st: Statement, key?: string, spillNodeIds: number[] 
     if (p && v !== null && pv !== null && pv <= v * SEGMENT_FOLD) folded.add(n.id);
   }
   const rows = new Map<number, Row>();
-  for (const n of st.nodes) if (!folded.has(n.id)) rows.set(n.id, nodeRow(n, 'segment', spill));
+  for (const n of st.nodes) if (!folded.has(n.id)) rows.set(n.id, nodeRow(n, 'segment', spill, basis));
   for (const id of folded) {
     let p = byId.get(id)?.parentId ?? -1;
     while (folded.has(p)) p = byId.get(p)?.parentId ?? -1;
@@ -313,6 +368,7 @@ export interface TreeOptions {
   dir?: Dir;
   filters?: Record<string, string>;
   spillNodeIds?: number[];
+  basis?: CostBasis;
 }
 
 /**
@@ -324,7 +380,7 @@ export function treeRows(st: Statement, opt: TreeOptions = {}): Row[] {
   const spill = new Set(opt.spillNodeIds ?? []);
   const collapsed = opt.collapsed ?? new Set<number>();
   const byId = new Map(st.nodes.map((n) => [n.id, n]));
-  const rowOf = new Map(st.nodes.map((n) => [n.id, nodeRow(n, 'operator', spill)]));
+  const rowOf = new Map(st.nodes.map((n) => [n.id, nodeRow(n, 'operator', spill, opt.basis)]));
   let keep: Set<number> | null = null;
   const filters = opt.filters ?? {};
   if (Object.values(filters).some((f) => f.trim() !== '')) {
@@ -372,6 +428,7 @@ export const OPERATOR_COLUMNS: Column[] = [
   { key: 'mode', label: 'Mode', format: 'text' },
   { key: 'selfElapsedMs', label: 'Self elapsed', format: 'ms', title: 'Measured. On a wait row: the exchange wait not explained by its branch.' },
   { key: 'selfCpuMs', label: 'Self CPU', format: 'ms', title: 'Measured, summed over threads' },
+  { key: 'share', label: 'Actual %', format: 'share', title: 'Measured cost share on the basis chosen above (spec 8.1.5)' },
   { key: 'cpuShare', label: 'Actual % CPU', format: 'share', title: 'Measured share of the statement CPU (spec 8.1.5)' },
   { key: 'ioShare', label: 'Actual % I/O', format: 'share', title: 'Measured share of the logical reads' },
   { key: 'combinedShare', label: 'Actual % CPU and I/O', format: 'share', title: 'Mean of the CPU and I/O shares' },
@@ -386,8 +443,11 @@ export const OPERATOR_COLUMNS: Column[] = [
   { key: 'readAheadReads', label: 'Read-ahead reads', format: 'count' },
   { key: 'lobLogicalReads', label: 'LOB logical reads', format: 'count' },
   { key: 'actualTotalRows', label: 'Actual rows', format: 'count', title: 'Total over executions' },
+  { key: 'actualRowsShare', label: 'Actual rows %', format: 'share', title: "Share of the statement's actual rows, summed over operators" },
   { key: 'rowsRead', label: 'Rows read', format: 'count' },
+  { key: 'rowsReadShare', label: 'Rows read %', format: 'share', title: "Share of the statement's rows read" },
   { key: 'dataBytes', label: 'Est. data size', format: 'bytes', estimate: true, title: 'Rows times estimated row size (spec 8.3)' },
+  { key: 'dataBytesShare', label: 'Est. data size %', format: 'share', estimate: true, title: 'Share of the summed operator output' },
   { key: 'segmentReads', label: 'Segment reads', format: 'count' },
   { key: 'segmentSkips', label: 'Segment skips', format: 'count' },
   { key: 'estExecutions', label: 'Est. executions', format: 'count', estimate: true },
@@ -412,12 +472,17 @@ export const SEGMENT_COLUMNS: Column[] = [
   { key: 'object', label: 'Object and index', format: 'text' },
   { key: 'segmentElapsedMs', label: 'Segment elapsed', format: 'ms', title: 'Serial plans only (spec 8.1.5)' },
   { key: 'segmentCpuMs', label: 'Segment CPU', format: 'ms' },
+  { key: 'share', label: 'Actual %', format: 'share', title: 'Measured cost share on the basis chosen above (spec 8.1.5)' },
   { key: 'segmentCpuShare', label: 'Actual % CPU', format: 'share' },
   { key: 'segmentIoShare', label: 'Actual % I/O', format: 'share' },
   { key: 'segmentCombinedShare', label: 'Actual % CPU and I/O', format: 'share' },
   { key: 'segmentLogicalReads', label: 'Logical reads', format: 'count' },
   { key: 'segmentRows', label: 'Rows', format: 'count', title: 'Actual rows of the operator and everything below it' },
+  { key: 'segmentRowsShare', label: 'Rows %', format: 'share', title: "Share of the statement's actual rows" },
+  { key: 'segmentRowsRead', label: 'Rows read', format: 'count' },
+  { key: 'segmentRowsReadShare', label: 'Rows read %', format: 'share' },
   { key: 'segmentDataBytes', label: 'Est. data size', format: 'bytes', estimate: true },
+  { key: 'segmentDataBytesShare', label: 'Est. data size %', format: 'share', estimate: true },
   { key: 'subtreeCost', label: 'Est. subtree cost', format: 'cost', estimate: true },
   { key: 'marks', label: 'Marks', format: 'text' },
 ];
@@ -427,9 +492,9 @@ export const DEFAULT_OPERATOR_COLUMNS: string[] = [
   'operator',
   'object',
   'selfElapsedMs',
+  'share',
   'selfCpuMs',
   'cpuShare',
-  'combinedShare',
   'executions',
   'estRows',
   'actualRowsPerExecution',
@@ -438,8 +503,11 @@ export const DEFAULT_OPERATOR_COLUMNS: string[] = [
   'physicalReads',
   'readAheadReads',
   'actualTotalRows',
+  'actualRowsShare',
   'rowsRead',
+  'rowsReadShare',
   'dataBytes',
+  'dataBytesShare',
   'marks',
 ];
 
@@ -453,6 +521,7 @@ export const DEFAULT_ESTIMATED_COLUMNS: string[] = [
   'estExecutions',
   'estTotalRows',
   'dataBytes',
+  'dataBytesShare',
   'marks',
 ];
 
@@ -462,10 +531,13 @@ export const DEFAULT_SEGMENT_COLUMNS: string[] = [
   'object',
   'segmentElapsedMs',
   'segmentCpuMs',
-  'segmentCpuShare',
+  'share',
   'segmentLogicalReads',
   'segmentRows',
+  'segmentRowsShare',
+  'segmentRowsRead',
   'segmentDataBytes',
+  'segmentDataBytesShare',
   'subtreeCost',
   'marks',
 ];

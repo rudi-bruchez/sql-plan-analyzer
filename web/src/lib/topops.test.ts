@@ -3,7 +3,7 @@ import { sortRows } from './grid';
 import { operatorRows, segmentRows } from './topops';
 import par16 from './fixtures/row_par16.json';
 import overshoot from './fixtures/serial_above_overshoot2.json';
-import type { Statement } from './types';
+import type { Node, Statement } from './types';
 
 const first = (f: unknown) => (f as { statements: Statement[] }).statements.find((s) => s.nodes.length > 0)!;
 const rp = first(par16);
@@ -63,5 +63,47 @@ describe('segmentRows on row_par16', () => {
     const rows = segmentRows(rp);
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every((r) => r.segmentElapsedMs === null)).toBe(true);
+  });
+});
+
+describe('the unattributed CPU row', () => {
+  it('follows the Go flag: a negative value within rounding has no row', () => {
+    const neg = { ...rp, unattributedCpuMs: -2, unattributedCpuShare: null, unattributedCpuListed: false };
+    expect(operatorRows(neg).filter((r) => r.kind === 'unattributed')).toHaveLength(0);
+    const zero = { ...rp, unattributedCpuMs: 0, unattributedCpuShare: 0, unattributedCpuListed: true };
+    expect(operatorRows(zero).filter((r) => r.kind === 'unattributed')).toHaveLength(1);
+  });
+});
+
+describe('the Actual % column', () => {
+  it('is the measured cost share on the chosen basis', () => {
+    const n10 = rp.nodes.find((n) => n.id === 10)!;
+    const pick = (b: 'cpu' | 'io' | 'combined') => operatorRows(rp, [], b);
+    expect(pick('cpu').find((r) => r.nodeId === 10 && r.kind === 'operator')!.share).toBe(n10.cpuShare);
+    expect(pick('io').find((r) => r.nodeId === 10 && r.kind === 'operator')!.share).toBe(n10.ioShare);
+    expect(operatorRows(rp).find((r) => r.nodeId === 10 && r.kind === 'operator')!.share).toBe(n10.combinedShare);
+    expect(pick('cpu').find((r) => r.kind === 'unattributed')!.share).toBe(rp.unattributedCpuShare);
+    expect(pick('io').find((r) => r.kind === 'unattributed')!.share).toBeNull();
+    const root = segmentRows(rp, 'segmentRows', [], 'cpu').find((r) => r.nodeId === 0)!;
+    expect(root.share).toBe(rp.nodes.find((n) => n.id === 0)!.segmentCpuShare);
+    expect(root.segmentRowsShare).toBeCloseTo(1, 9);
+  });
+});
+
+describe('segment folding threshold', () => {
+  // Two nodes: a parent whose segment CPU is a given multiple of its child's.
+  const pair = (parentCpu: number): Statement => {
+    const base = rp.nodes[0];
+    const parent: Node = { ...base, id: 0, parentId: -1, children: [1], segmentCpuMs: parentCpu };
+    const child: Node = { ...base, id: 1, parentId: 0, children: [], segmentCpuMs: 100 };
+    return { ...rp, nodes: [parent, child] };
+  };
+  const ids = (st: Statement) => segmentRows(st, 'segmentCpuMs').map((r) => r.nodeId);
+  it('folds a child whose parent is at most 1.1 times its value', () => {
+    expect(ids(pair(109))).toEqual([0]);
+    expect(ids(pair(100 * 1.1))).toEqual([0]);
+  });
+  it('keeps a child whose parent is more than 1.1 times its value', () => {
+    expect(ids(pair(111))).toEqual([0, 1]);
   });
 });

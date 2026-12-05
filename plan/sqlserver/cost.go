@@ -58,6 +58,10 @@ func computeCosts(st *plan.Statement) {
 	st.ShareBasis = ""
 	st.UnattributedCPUShare = nil
 	for _, n := range st.Nodes {
+		n.ActualRowsShare, n.RowsReadShare, n.DataBytesShare = nil, nil, nil
+		n.SegmentRowsShare, n.SegmentRowsRead, n.SegmentRowsReadShare, n.SegmentDataBytesShare = nil, nil, nil, nil
+	}
+	for _, n := range st.Nodes {
 		n.OwnCost, n.CPUShare, n.IOShare, n.CombinedShare = nil, nil, nil, nil
 		n.SegmentCPUMs, n.SegmentElapsedMs, n.SegmentRows, n.SegmentDataBytes, n.DataBytes = nil, nil, nil, nil, nil
 		n.SegmentLogicalReads, n.SegmentCPUShare, n.SegmentIOShare, n.SegmentCombinedShare = nil, nil, nil, nil
@@ -113,6 +117,38 @@ func computeCosts(st *plan.Statement) {
 		sumSubtree(root, func(n *plan.Node) **float64 { return &n.CPUShare }, func(n *plan.Node) **float64 { return &n.SegmentCPUShare })
 		sumSubtree(root, func(n *plan.Node) **float64 { return &n.IOShare }, func(n *plan.Node) **float64 { return &n.SegmentIOShare })
 		sumSubtree(root, func(n *plan.Node) **float64 { return &n.CombinedShare }, func(n *plan.Node) **float64 { return &n.SegmentCombinedShare })
+	}
+	computeVolumeShares(st)
+}
+
+// computeVolumeShares fills the data volume shares of spec 9.7: actual
+// rows, rows read and data size, each over its sum over the statement's
+// operators, and their segment sums.
+func computeVolumeShares(st *plan.Statement) {
+	share := func(v func(*plan.Node) *float64, set func(*plan.Node, *float64)) {
+		var sum float64
+		for _, n := range st.Nodes {
+			if p := v(n); p != nil {
+				sum += *p
+			}
+		}
+		if sum <= 0 {
+			return
+		}
+		for _, n := range st.Nodes {
+			if p := v(n); p != nil {
+				set(n, ptr(*p/sum))
+			}
+		}
+	}
+	share(func(n *plan.Node) *float64 { return n.ActualTotalRows }, func(n *plan.Node, s *float64) { n.ActualRowsShare = s })
+	share(func(n *plan.Node) *float64 { return n.RowsRead }, func(n *plan.Node, s *float64) { n.RowsReadShare = s })
+	share(func(n *plan.Node) *float64 { return n.DataBytes }, func(n *plan.Node, s *float64) { n.DataBytesShare = s })
+	if root := st.Root(); root != nil {
+		sumSubtree(root, func(n *plan.Node) **float64 { return &n.ActualRowsShare }, func(n *plan.Node) **float64 { return &n.SegmentRowsShare })
+		sumSubtree(root, func(n *plan.Node) **float64 { return &n.RowsRead }, func(n *plan.Node) **float64 { return &n.SegmentRowsRead })
+		sumSubtree(root, func(n *plan.Node) **float64 { return &n.RowsReadShare }, func(n *plan.Node) **float64 { return &n.SegmentRowsReadShare })
+		sumSubtree(root, func(n *plan.Node) **float64 { return &n.DataBytesShare }, func(n *plan.Node) **float64 { return &n.SegmentDataBytesShare })
 	}
 }
 
@@ -202,7 +238,7 @@ func computeShares(st *plan.Statement) {
 	}
 	// The unattributed CPU row takes the rest of the CPU column, on the
 	// CpuTime basis only: on the sum of self CPU there is no rest.
-	if st.ShareBasis == shareBasisCPUTime && cpuDen > 0 && st.UnattributedCPUMs != nil && *st.UnattributedCPUMs >= 0 {
+	if st.ShareBasis == shareBasisCPUTime && cpuDen > 0 && st.UnattributedCPUListed && st.UnattributedCPUMs != nil {
 		st.UnattributedCPUShare = ptr(*st.UnattributedCPUMs / cpuDen)
 	}
 }

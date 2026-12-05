@@ -8,7 +8,16 @@
   import { untrack } from 'svelte';
   import Grid from '../components/Grid.svelte';
   import { filterRows, sortRows, type Dir } from '../lib/grid';
-  import { currentPlanId, currentStatementIndex, selectedNodeId, selectedSubtreeId, statement } from '../lib/stores';
+  import {
+    currentPlanId,
+    currentStatementIndex,
+    selectedNodeId,
+    selectedSubtreeId,
+    setSetting,
+    settings,
+    statement,
+  } from '../lib/stores';
+  import CostBasisChoice from '../components/CostBasisChoice.svelte';
   import {
     DEFAULT_ESTIMATED_COLUMNS,
     DEFAULT_OPERATOR_COLUMNS,
@@ -19,6 +28,8 @@
     operatorRows,
     SEGMENT_COLUMNS,
     segmentRows,
+    DEFAULT_COST_BASIS,
+    type CostBasis,
     type Row,
   } from '../lib/topops';
 
@@ -30,6 +41,7 @@
   const parallel = $derived(st ? isParallel(st) : false);
 
   let mode = $state<Mode>('operators');
+  const basis = $derived((($settings.costBasis as CostBasis | undefined) ?? DEFAULT_COST_BASIS) as CostBasis);
   let sortKey = $state<string | null>(null);
   let dir = $state<Dir>('desc');
   let filters = $state<Record<string, string>>({});
@@ -58,7 +70,8 @@
   const rows = $derived.by(() => {
     if (!st) return [];
     const spills = resp?.spillNodeIds ?? [];
-    const base = mode === 'operators' ? operatorRows(st, spills) : segmentRows(st, sortKey ?? undefined, spills);
+    const base =
+      mode === 'operators' ? operatorRows(st, spills, basis) : segmentRows(st, sortKey ?? undefined, spills, basis);
     const kept = filterRows(base, filters);
     return sortKey ? sortRows(kept, sortKey as keyof Row, dir) : kept;
   });
@@ -99,6 +112,7 @@
         <label><input type="radio" bind:group={mode} value="operators" /> Operators</label>
         <label><input type="radio" bind:group={mode} value="segments" /> Segments</label>
       </div>
+      {#if actual}<CostBasisChoice value={basis} onchange={(b) => setSetting('costBasis', b)} />{/if}
       {#if !actual}
         <span class="estimated"
           >Estimated: {st.type === 'actualNoTimes' ? 'the plan has no operator times, ' : ''}costs are the optimizer's estimates, not measurements.</span

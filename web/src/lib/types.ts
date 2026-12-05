@@ -44,6 +44,8 @@ export interface Statement {
   unattributedCpuMs: number | null;
   /** The unattributed CPU over CpuTime; null on another share basis. */
   unattributedCpuShare: number | null;
+  /** The unattributed CPU row is shown: counters consistent and the value at least 0 (Go decides). */
+  unattributedCpuListed: boolean;
   countersInconsistent: boolean;
   arithmeticWarning: boolean;
   shareBasis: string;
@@ -110,6 +112,14 @@ export interface Node {
   segmentRows: number | null;
   segmentDataBytes: number | null;
   dataBytes: number | null;
+  /** Shares of the statement's sums over operators (spec 9.7); segment shares are subtree sums. */
+  actualRowsShare: number | null;
+  rowsReadShare: number | null;
+  dataBytesShare: number | null;
+  segmentRowsShare: number | null;
+  segmentRowsRead: number | null;
+  segmentRowsReadShare: number | null;
+  segmentDataBytesShare: number | null;
   /** Sums over the subtree, for a collapsed subtree; null when no node of it has the value. */
   segmentLogicalReads: number | null;
   segmentCpuShare: number | null;

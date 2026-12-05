@@ -302,3 +302,28 @@ func TestCompanionLoaded(t *testing.T) {
 		t.Errorf("TextSource %q, want companion", got)
 	}
 }
+
+// TestTextReadsShareFields: the text output prints the unattributed CPU row
+// and the data share from the fields Go computed, so it and the page agree.
+func TestTextReadsShareFields(t *testing.T) {
+	p := load(t, testcorpus.Path(t, "lab/panel1/row_par16.sqlplan"))
+	st := p.Statements[0]
+	if out := text(t, p); !strings.Contains(out, "CPU not reported by any operator: 667 ms") {
+		t.Fatalf("row_par16: no unattributed CPU line of 667 ms")
+	}
+	st.UnattributedCPUListed = false
+	if out := text(t, p); strings.Contains(out, "CPU not reported by any operator: 667") {
+		t.Errorf("unattributed CPU printed although UnattributedCPUListed is false")
+	}
+	var top *plan.Node
+	for _, n := range st.Nodes {
+		if n.DataBytes != nil && (top == nil || *n.DataBytes > *top.DataBytes) {
+			top = n
+		}
+	}
+	half := 0.5
+	top.DataBytesShare = &half
+	if out := text(t, p); !strings.Contains(out, "(50.0 % of the summed operator output)") {
+		t.Errorf("data share not read from DataBytesShare")
+	}
+}

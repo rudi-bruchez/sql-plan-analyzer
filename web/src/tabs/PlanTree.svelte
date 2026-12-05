@@ -7,13 +7,16 @@
   import { untrack } from 'svelte';
   import Grid from '../components/Grid.svelte';
   import type { Dir } from '../lib/grid';
-  import { currentPlanId, currentStatementIndex, selectedNodeId, statement } from '../lib/stores';
+  import { currentPlanId, currentStatementIndex, selectedNodeId, setSetting, settings, statement } from '../lib/stores';
+  import CostBasisChoice from '../components/CostBasisChoice.svelte';
   import {
     DEFAULT_ESTIMATED_COLUMNS,
     DEFAULT_OPERATOR_COLUMNS,
     OPERATOR_COLUMNS,
     residualScanIds,
     treeRows,
+    DEFAULT_COST_BASIS,
+    type CostBasis,
     type Row,
   } from '../lib/topops';
 
@@ -22,6 +25,7 @@
   const actual = $derived(st?.type === 'actual');
 
   let collapsed = $state(new Set<number>());
+  const basis = $derived((($settings.costBasis as CostBasis | undefined) ?? DEFAULT_COST_BASIS) as CostBasis);
   let sortKey = $state<string | null>(null);
   let dir = $state<Dir>('desc');
   let filters = $state<Record<string, string>>({});
@@ -61,6 +65,7 @@
           dir,
           filters,
           spillNodeIds: resp?.spillNodeIds ?? [],
+          basis,
         })
       : [],
   );
@@ -92,6 +97,7 @@
     <div class="note">This statement has no operator tree.</div>
   {:else}
     <div class="legend">
+      {#if actual}<CostBasisChoice value={basis} onchange={(b) => setSetting('costBasis', b)} />{/if}
       <span><span class="mark err"></span>estimate off by a factor of 10 or more</span>
       <span><span class="mark res">A</span>scan with a residual predicate</span>
       <span><span class="mark lk">A</span>lookup</span>
