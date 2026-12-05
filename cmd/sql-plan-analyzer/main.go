@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/server"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/textout"
@@ -128,10 +129,10 @@ func serve(args []string, eng plan.Engine, port int, noBrowser, watch bool, stdo
 		fmt.Fprintf(stderr, "-port %d: want 0 to 65535\n", port)
 		return exitUnsupported
 	}
-	if watch {
-		fmt.Fprintln(stderr, "-watch is not built yet: folders are read once")
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	reg := server.NewRegistry(eng)
+	watching := false
 	for _, a := range args {
 		st, err := os.Stat(a)
 		if err != nil {
@@ -140,12 +141,19 @@ func serve(args []string, eng plan.Engine, port int, noBrowser, watch bool, stdo
 		}
 		if st.IsDir() {
 			_, err = reg.AddFolder(a)
+			if watch && err == nil {
+				go server.NewWatcher(reg, a).Run(ctx, 2*time.Second)
+				watching = true
+			}
 		} else {
 			_, err = reg.AddFile(a)
 		}
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 		}
+	}
+	if watch && !watching {
+		fmt.Fprintln(stderr, "-watch: no folder given, nothing to watch")
 	}
 	for _, e := range reg.List() {
 		switch {
@@ -171,8 +179,6 @@ func serve(args []string, eng plan.Engine, port int, noBrowser, watch bool, stdo
 			fmt.Fprintf(stderr, "browser not opened (%s: %v): open the URL above\n", name, err)
 		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if err := srv.Serve(ctx); err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitError
