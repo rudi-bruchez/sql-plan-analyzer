@@ -42,7 +42,7 @@ func Read(r io.Reader, source string) (*plan.Plan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
 	}
-	b := &builder{p: &plan.Plan{Engine: plan.EngineSQLServer, Source: source, Statements: []*plan.Statement{}}}
+	b := &builder{p: &plan.Plan{Engine: plan.EngineSQLServer, Source: source, Statements: []*plan.Statement{}}, qps: map[*plan.Statement]*elem{}}
 	for _, seq := range root.all("BatchSequence") {
 		for _, batch := range seq.all("Batch") {
 			for _, stmts := range batch.all("Statements") {
@@ -54,6 +54,7 @@ func Read(r io.Reader, source string) (*plan.Plan, error) {
 		computeRows(st)
 		computeSelfTimes(st)
 		computeCosts(st)
+		computeTabs(st, b.qps[st])
 	}
 	return b.p, nil
 }
@@ -177,6 +178,9 @@ type builder struct {
 	// runtime and times record, while a statement's nodes are read, whether
 	// some node had RunTimeInformation and some thread had ActualElapsedms.
 	runtime, times bool
+	// qps keeps the QueryPlan element of each statement that has one, for
+	// the tabs computed after the numbers.
+	qps map[*plan.Statement]*elem
 }
 
 // statements reads the statement elements of a Statements element.
@@ -253,6 +257,7 @@ func (b *builder) queryPlan(st *plan.Statement, qp *elem) {
 	if qp == nil {
 		return
 	}
+	b.qps[st] = qp
 	st.DOP = int(qp.num("DegreeOfParallelism"))
 	if qts := qp.child("QueryTimeStats"); qts != nil {
 		st.ElapsedMs = qts.numPtr("ElapsedTime")
@@ -279,6 +284,8 @@ func (b *builder) queryPlan(st *plan.Statement, qp *elem) {
 		}
 	}
 	st.Warnings = append(st.Warnings, readWarnings(qp.child("Warnings"), -1)...)
+	st.Parameters = append(st.Parameters, readParameters(qp.child("ParameterList"))...)
+	st.MissingIndexes = append(st.MissingIndexes, readMissingIndexes(qp.child("MissingIndexes"))...)
 	b.runtime, b.times = false, false
 	if root := qp.child("RelOp"); root != nil {
 		b.relOp(st, root, nil)
@@ -501,6 +508,54 @@ func readWarnings(w *elem, nodeID int) []plan.Warning {
 			parts = append(parts, a.Name.Local+"="+a.Value)
 		}
 		out = append(out, plan.Warning{Kind: k.name, Message: strings.Join(parts, ", "), NodeID: nodeID})
+	}
+	return out
+}
+
+// readParameters reads the ParameterList of a QueryPlan. An estimated plan
+// has no ParameterRuntimeValue, so Runtime stays empty.
+func readParameters(pl *elem) []plan.Parameter {
+	var out []plan.Parameter
+	for _, c := range pl.all("ColumnReference") {
+		out = append(out, plan.Parameter{
+			Name:     c.str("Column"),
+			Type:     c.str("ParameterDataType"),
+			Compiled: c.str("ParameterCompiledValue"),
+			Runtime:  c.str("ParameterRuntimeValue"),
+		})
+	}
+	return out
+}
+
+// readMissingIndexes reads the MissingIndexes of a QueryPlan, one entry per
+// MissingIndex, columns by usage, brackets removed. No DDL is built (9.7).
+func readMissingIndexes(mis *elem) []plan.MissingIndex {
+	var out []plan.MissingIndex
+	for _, g := range mis.all("MissingIndexGroup") {
+		for _, mi := range g.all("MissingIndex") {
+			var parts []string
+			for _, k := range []string{"Database", "Schema", "Table"} {
+				if v := mi.str(k); v != "" {
+					parts = append(parts, v)
+				}
+			}
+			m := plan.MissingIndex{Impact: g.num("Impact"), Table: strings.Join(parts, "."), Equality: []string{}, Inequality: []string{}, Include: []string{}}
+			for _, cg := range mi.all("ColumnGroup") {
+				var cols []string
+				for _, c := range cg.all("Column") {
+					cols = append(cols, unbracket(c.str("Name")))
+				}
+				switch cg.str("Usage") {
+				case "EQUALITY":
+					m.Equality = append(m.Equality, cols...)
+				case "INEQUALITY":
+					m.Inequality = append(m.Inequality, cols...)
+				case "INCLUDE":
+					m.Include = append(m.Include, cols...)
+				}
+			}
+			out = append(out, m)
+		}
 	}
 	return out
 }

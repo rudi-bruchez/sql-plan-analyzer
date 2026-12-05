@@ -293,19 +293,21 @@ type MissingIndex struct {
 
 // Tabs holds the contents of the secondary tabs.
 type Tabs struct {
-	QueryColumns []QueryColumn `json:"queryColumns"`
-	Joins        []JoinEdge    `json:"joins"`
-	Expressions  []Expression  `json:"expressions"`
-	TableIO      []TableIO     `json:"tableIo"`
+	QueryColumns  []QueryColumn  `json:"queryColumns"`
+	Joins         []JoinEdge     `json:"joins"`
+	JoinInstances []JoinInstance `json:"joinInstances"`
+	Expressions   []Expression   `json:"expressions"`
+	TableIO       []TableIO      `json:"tableIo"`
 }
 
 // NewTabs returns empty tabs.
 func NewTabs() Tabs {
 	return Tabs{
-		QueryColumns: []QueryColumn{},
-		Joins:        []JoinEdge{},
-		Expressions:  []Expression{},
-		TableIO:      []TableIO{},
+		QueryColumns:  []QueryColumn{},
+		Joins:         []JoinEdge{},
+		JoinInstances: []JoinInstance{},
+		Expressions:   []Expression{},
+		TableIO:       []TableIO{},
 	}
 }
 
@@ -327,6 +329,15 @@ type JoinEdge struct {
 	RightColumn   string `json:"rightColumn"`
 	JoinKind      string `json:"joinKind"`
 	NodeID        int    `json:"nodeId"`
+}
+
+// JoinInstance is one box of the join diagram: a table or an indexed view
+// read by the plan, named as JoinEdge names its ends, with the first node
+// that reads it. A table read but joined to nothing still has its box.
+type JoinInstance struct {
+	Name   string `json:"name"`
+	Table  string `json:"table"`
+	NodeID int    `json:"nodeId"`
 }
 
 type Expression struct {
@@ -419,6 +430,9 @@ func (t Tabs) MarshalJSON() ([]byte, error) {
 	}
 	if a.Joins == nil {
 		a.Joins = []JoinEdge{}
+	}
+	if a.JoinInstances == nil {
+		a.JoinInstances = []JoinInstance{}
 	}
 	if a.Expressions == nil {
 		a.Expressions = []Expression{}

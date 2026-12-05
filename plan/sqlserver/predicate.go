@@ -1,0 +1,248 @@
+package sqlserver
+
+import (
+	"strings"
+	"unicode"
+)
+
+// FormatPredicate formats a showplan predicate as SQL (spec 9.5): brackets
+// around plain names removed, a column reference reduced to alias.column
+// ("... as [o].[c]" gives o.c), or to table.column when its table has no
+// alias in aliases, and AND and OR each on a new line indented by two spaces
+// per parenthesis level. aliases maps a table as Node.Object writes it
+// ([db].[schema].[table]) to its alias, for the references the plan wrote
+// without one. String literals and everything else are kept as written,
+// CONVERT_IMPLICIT included.
+func FormatPredicate(raw string, aliases map[string]string) string {
+	byKey := map[string]string{}
+	for k, v := range aliases {
+		byKey[nameKey(splitName(k))] = unbracket(v)
+	}
+	return breakLines(shortenNames(raw, byKey))
+}
+
+type tokKind int
+
+const (
+	tokOther tokKind = iota
+	tokString
+	tokBracket
+	tokWord
+	tokDot
+	tokSpace
+)
+
+type token struct {
+	kind tokKind
+	text string
+}
+
+// tokenize splits s into string literals, bracketed names, words, dots,
+// spaces and single other characters.
+func tokenize(s string) []token {
+	var out []token
+	r := []rune(s)
+	for i := 0; i < len(r); {
+		c := r[i]
+		switch {
+		case c == '\'':
+			j := i + 1
+			for j < len(r) {
+				if r[j] == '\'' {
+					if j+1 < len(r) && r[j+1] == '\'' {
+						j += 2
+						continue
+					}
+					j++
+					break
+				}
+				j++
+			}
+			out = append(out, token{tokString, string(r[i:j])})
+			i = j
+		case c == '[':
+			j := i + 1
+			for j < len(r) {
+				if r[j] == ']' {
+					if j+1 < len(r) && r[j+1] == ']' {
+						j += 2
+						continue
+					}
+					j++
+					break
+				}
+				j++
+			}
+			out = append(out, token{tokBracket, string(r[i:j])})
+			i = j
+		case isWordRune(c):
+			j := i
+			for j < len(r) && isWordRune(r[j]) {
+				j++
+			}
+			out = append(out, token{tokWord, string(r[i:j])})
+			i = j
+		case c == '.':
+			out = append(out, token{tokDot, "."})
+			i++
+		case unicode.IsSpace(c):
+			j := i
+			for j < len(r) && unicode.IsSpace(r[j]) {
+				j++
+			}
+			out = append(out, token{tokSpace, string(r[i:j])})
+			i = j
+		default:
+			out = append(out, token{tokOther, string(c)})
+			i++
+		}
+	}
+	return out
+}
+
+func isWordRune(c rune) bool {
+	return unicode.IsLetter(c) || unicode.IsDigit(c) || c == '_' || c == '@' || c == '#' || c == '$'
+}
+
+func isName(t token) bool { return t.kind == tokBracket || t.kind == tokWord }
+
+// chain reads a dotted name starting at tokens[i]; it returns its parts and
+// the index after it.
+func chain(toks []token, i int) ([]string, int) {
+	parts := []string{toks[i].text}
+	j := i + 1
+	for j+1 < len(toks) && toks[j].kind == tokDot && isName(toks[j+1]) {
+		parts = append(parts, toks[j+1].text)
+		j += 2
+	}
+	return parts, j
+}
+
+// shortenNames rewrites every column reference of s.
+func shortenNames(s string, aliases map[string]string) string {
+	toks := tokenize(s)
+	var b strings.Builder
+	for i := 0; i < len(toks); {
+		t := toks[i]
+		if !isName(t) || (i > 0 && toks[i-1].kind == tokDot) {
+			b.WriteString(t.text)
+			i++
+			continue
+		}
+		parts, j := chain(toks, i)
+		// "<reference> as [alias].[column]": keep the alias form.
+		if len(parts) > 1 {
+			k := j
+			if k < len(toks) && toks[k].kind == tokSpace {
+				k++
+			}
+			if k+1 < len(toks) && toks[k].kind == tokWord && strings.EqualFold(toks[k].text, "as") && toks[k+1].kind == tokSpace && k+2 < len(toks) && isName(toks[k+2]) {
+				ap, end := chain(toks, k+2)
+				if len(ap) == 2 {
+					b.WriteString(unbracket(ap[0]) + "." + unbracket(ap[1]))
+					i = end
+					continue
+				}
+			}
+		}
+		if len(parts) >= 3 {
+			col := unbracket(parts[len(parts)-1])
+			if a, ok := aliases[nameKey(parts[:len(parts)-1])]; ok && a != "" {
+				b.WriteString(a + "." + col)
+			} else {
+				b.WriteString(unbracket(parts[len(parts)-2]) + "." + col)
+			}
+			i = j
+			continue
+		}
+		for k, p := range parts {
+			if k > 0 {
+				b.WriteString(".")
+			}
+			b.WriteString(unbracket(p))
+		}
+		i = j
+	}
+	return b.String()
+}
+
+// breakLines puts AND and OR on new lines, indented by parenthesis level.
+// The AND of a BETWEEN stays on its line.
+func breakLines(s string) string {
+	toks := tokenize(s)
+	var b strings.Builder
+	depth := 0
+	between := map[int]bool{}
+	for i, t := range toks {
+		if t.kind == tokWord {
+			up := strings.ToUpper(t.text)
+			switch {
+			case up == "BETWEEN":
+				between[depth] = true
+			case up == "AND" && between[depth]:
+				between[depth] = false
+			case (up == "AND" || up == "OR") && i > 0:
+				out := strings.TrimRight(b.String(), " \t\r\n")
+				b.Reset()
+				b.WriteString(out)
+				b.WriteString("\n" + strings.Repeat("  ", depth+1))
+				b.WriteString(t.text)
+				continue
+			}
+		}
+		if t.kind == tokOther {
+			switch t.text {
+			case "(":
+				depth++
+			case ")":
+				if depth > 0 {
+					between[depth] = false
+					depth--
+				}
+			}
+		}
+		b.WriteString(t.text)
+	}
+	return b.String()
+}
+
+// splitName splits a dotted, possibly bracketed, name into its parts.
+func splitName(s string) []string {
+	toks := tokenize(s)
+	var parts []string
+	for _, t := range toks {
+		if isName(t) {
+			parts = append(parts, t.text)
+		}
+	}
+	return parts
+}
+
+// nameKey is the case-insensitive key of a dotted name, brackets removed.
+func nameKey(parts []string) string {
+	u := make([]string, len(parts))
+	for i, p := range parts {
+		u[i] = strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(p, "["), "]"))
+	}
+	return strings.Join(u, ".")
+}
+
+// unbracket removes the brackets of a name that does not need them: a
+// regular identifier (letter, _, @ or # first; then letters, digits, _, @,
+// # or $).
+func unbracket(s string) string {
+	if len(s) < 2 || s[0] != '[' || s[len(s)-1] != ']' {
+		return s
+	}
+	in := s[1 : len(s)-1]
+	if in == "" {
+		return s
+	}
+	for i, c := range in {
+		ok := unicode.IsLetter(c) || c == '_' || c == '@' || c == '#' || (i > 0 && (unicode.IsDigit(c) || c == '$'))
+		if !ok {
+			return s
+		}
+	}
+	return in
+}
