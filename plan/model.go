@@ -2,6 +2,8 @@
 // names are the API and the output of the -format json mode.
 package plan
 
+import "encoding/json"
+
 // Engine names the database engine a plan comes from.
 type Engine string
 
@@ -77,8 +79,7 @@ type Statement struct {
 	Tabs                 Tabs           `json:"tabs"`
 }
 
-// NewStatement returns a statement whose slices are empty, not nil, so they
-// marshal as [].
+// NewStatement returns a statement with ParentIndex -1 and empty slices.
 func NewStatement() *Statement {
 	return &Statement{
 		ParentIndex:    -1,
@@ -179,7 +180,7 @@ type Node struct {
 	Attributes []Attribute      `json:"attributes"`
 }
 
-// NewNode returns a node whose slices are empty, not nil.
+// NewNode returns a node with ParentID -1 and empty slices.
 func NewNode() *Node {
 	return &Node{
 		ParentID:   -1,
@@ -344,4 +345,113 @@ type TableIO struct {
 	LobLogicalReads float64 `json:"lobLogicalReads"`
 	SegmentReads    float64 `json:"segmentReads"`
 	SegmentSkips    float64 `json:"segmentSkips"`
+}
+
+// The MarshalJSON methods below make the zero value safe: every nil slice is
+// written as [], never null. Pointer fields stay null on purpose (not
+// available). The alias type drops the methods and avoids recursion.
+
+func (p Plan) MarshalJSON() ([]byte, error) {
+	type alias Plan
+	a := alias(p)
+	if a.Statements == nil {
+		a.Statements = []*Statement{}
+	}
+	return json.Marshal(a)
+}
+
+func (s Statement) MarshalJSON() ([]byte, error) {
+	type alias Statement
+	a := alias(s)
+	if a.Nodes == nil {
+		a.Nodes = []*Node{}
+	}
+	if a.Attributes == nil {
+		a.Attributes = []Attribute{}
+	}
+	if a.Waits == nil {
+		a.Waits = []Wait{}
+	}
+	if a.StatsUsage == nil {
+		a.StatsUsage = []StatsUsage{}
+	}
+	if a.Parameters == nil {
+		a.Parameters = []Parameter{}
+	}
+	if a.MissingIndexes == nil {
+		a.MissingIndexes = []MissingIndex{}
+	}
+	if a.Warnings == nil {
+		a.Warnings = []Warning{}
+	}
+	if a.Findings == nil {
+		a.Findings = []Finding{}
+	}
+	return json.Marshal(a)
+}
+
+func (n Node) MarshalJSON() ([]byte, error) {
+	type alias Node
+	a := alias(n)
+	if a.ChildIDs == nil {
+		a.ChildIDs = []int{}
+	}
+	if a.Predicates == nil {
+		a.Predicates = []Predicate{}
+	}
+	if a.Threads == nil {
+		a.Threads = []ThreadCounters{}
+	}
+	if a.Warnings == nil {
+		a.Warnings = []Warning{}
+	}
+	if a.Attributes == nil {
+		a.Attributes = []Attribute{}
+	}
+	return json.Marshal(a)
+}
+
+func (t Tabs) MarshalJSON() ([]byte, error) {
+	type alias Tabs
+	a := alias(t)
+	if a.QueryColumns == nil {
+		a.QueryColumns = []QueryColumn{}
+	}
+	if a.Joins == nil {
+		a.Joins = []JoinEdge{}
+	}
+	if a.Expressions == nil {
+		a.Expressions = []Expression{}
+	}
+	if a.TableIO == nil {
+		a.TableIO = []TableIO{}
+	}
+	return json.Marshal(a)
+}
+
+func (m MissingIndex) MarshalJSON() ([]byte, error) {
+	type alias MissingIndex
+	a := alias(m)
+	if a.Equality == nil {
+		a.Equality = []string{}
+	}
+	if a.Inequality == nil {
+		a.Inequality = []string{}
+	}
+	if a.Include == nil {
+		a.Include = []string{}
+	}
+	return json.Marshal(a)
+}
+
+func (e Expression) MarshalJSON() ([]byte, error) {
+	type alias Expression
+	a := alias(e)
+	if a.References == nil {
+		a.References = []string{}
+	}
+	if a.ReferencedBy == nil {
+		a.ReferencedBy = []string{}
+	}
+	return json.Marshal(a)
 }

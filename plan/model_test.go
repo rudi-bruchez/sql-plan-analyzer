@@ -2,9 +2,31 @@ package plan
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+// sliceKeys lists the JSON names of the slice fields of a struct type.
+func sliceKeys(v any) []string {
+	rt := reflect.TypeOf(v)
+	for rt.Kind() == reflect.Pointer {
+		rt = rt.Elem()
+	}
+	var keys []string
+	for i := 0; i < rt.NumField(); i++ {
+		sf := rt.Field(i)
+		if sf.Type.Kind() != reflect.Slice {
+			continue
+		}
+		name := strings.Split(sf.Tag.Get("json"), ",")[0]
+		if name == "" || name == "-" {
+			continue
+		}
+		keys = append(keys, name)
+	}
+	return keys
+}
 
 func TestEmptySlicesAreArrays(t *testing.T) {
 	cpu := 12.5
@@ -21,6 +43,33 @@ func TestEmptySlicesAreArrays(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %s in %s", want, s)
 		}
+	}
+
+	// Zero values must be safe too: no slice field marshals as null.
+	for _, v := range []any{&Plan{}, &Statement{}, &Node{}, Tabs{}, &MissingIndex{}, &Expression{}} {
+		out, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(out, &m); err != nil {
+			t.Fatal(err)
+		}
+		keys := sliceKeys(v)
+		if len(keys) == 0 {
+			t.Fatalf("%T: no slice keys found", v)
+		}
+		for _, k := range keys {
+			raw, ok := m[k]
+			if !ok || string(raw) == "null" {
+				t.Errorf("%T: key %q is %q in %s", v, k, raw, out)
+			}
+		}
+	}
+	// Nested: a bare statement holding bare nodes.
+	out, _ := json.Marshal(&Statement{Nodes: []*Node{{}}})
+	if strings.Contains(string(out), `"children":null`) || strings.Contains(string(out), `"predicates":null`) {
+		t.Errorf("nested node has null slices: %s", out)
 	}
 }
 
