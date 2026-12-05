@@ -13,12 +13,15 @@ import (
 )
 
 // External references a page that works offline must not contain (spec 13):
-// a src or href attribute, a CSS url(), an import specifier. Other
-// occurrences of http:// stay allowed: a Svelte 5 build holds
+// a src or href attribute, a CSS url(), an import specifier, with a scheme
+// or protocol-relative (//host, which the browser completes with the page's
+// scheme). Other occurrences of http:// stay allowed: a Svelte 5 build holds
 // https://svelte.dev/e/... in error strings and XML namespace URIs.
 var externalRefs = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(?:src|href)\s*=\s*["']?\s*https?://`),
+	regexp.MustCompile(`(?i)\b(?:src|href)\s*=\s*["']?\s*//[^/\s"'>]`),
 	regexp.MustCompile(`(?i)\burl\(\s*["']?\s*https?://`),
+	regexp.MustCompile(`(?i)\burl\(\s*["']?\s*//[^/\s"')]`),
 	regexp.MustCompile(`\bimport\s*\(?\s*["'`+"`"+`]\s*https?://`),
 	regexp.MustCompile(`\bfrom\s*["'`+"`"+`]\s*https?://`),
 	regexp.MustCompile(`@import\s+["']?\s*https?://`),

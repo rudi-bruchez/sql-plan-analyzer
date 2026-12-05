@@ -14,9 +14,10 @@ import (
 // a plan string is text, never markup.
 var forbiddenSource = []string{"{@html", "bind:innerHTML", "innerHTML", "outerHTML", "insertAdjacentHTML"}
 
-// staticStyle matches a static style attribute in a template; the style:
-// directive, which has a colon, does not match.
-var staticStyle = regexp.MustCompile(`\bstyle\s*=\s*["']`)
+// staticStyle matches a static style attribute in a template, in any case
+// (HTML attribute names are case-insensitive, so STYLE= applies too); the
+// style: directive, which has a colon, does not match.
+var staticStyle = regexp.MustCompile(`(?i)\bstyle\s*=\s*["']`)
 
 func TestWebSourceHasNoRawHTML(t *testing.T) {
 	root := filepath.Join("..", "..", "web", "src")
