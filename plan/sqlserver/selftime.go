@@ -178,14 +178,21 @@ func computeSelfTimes(st *plan.Statement) {
 			if m, ok := maxValue(ownElapsed); ok {
 				n.ExchangeRawElapsedMs = &m
 				// Exchange wait not explained by its branch: the maximum of
-				// the consumer side elapsed minus the maximum of the child's
-				// contribution, both over threads.
+				// the consumer side elapsed, each thread capped at the
+				// statement elapsed when it is known, minus the maximum of
+				// the child's contribution, both over threads (spec 8.1.2).
+				// Without the cap a root Gather Streams reporting more than
+				// the statement shows the whole statement as waiting.
+				capped := m
+				if st.ElapsedMs != nil {
+					capped = min(m, *st.ElapsedMs)
+				}
 				sub := map[int]float64{}
 				for _, c := range n.Children {
 					addInto(sub, contribution(c, ownElapsed, elapsed))
 				}
-				if cm, ok := maxValue(sub); ok && m-cm > 0 {
-					w := m - cm
+				if cm, ok := maxValue(sub); ok && capped-cm > 0 {
+					w := capped - cm
 					n.UnexplainedExchangeWaitMs = &w
 				}
 			}

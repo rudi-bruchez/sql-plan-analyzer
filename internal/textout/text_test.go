@@ -80,6 +80,11 @@ func TestTextSectionOrder(t *testing.T) {
 	if strings.Contains(h[3], "data volume") {
 		t.Errorf("section 3 is %q, want the top operators by self time", h[3])
 	}
+	// The root Gather Streams waits 4 ms once capped at the statement
+	// elapsed (spec 8.1.2), below the 10 % threshold: no row for it.
+	if out := text(t, p); strings.Contains(out, "wait at exchange 0 ") {
+		t.Errorf("row_par16 lists the wait at exchange 0, want none (4 ms once capped)")
+	}
 }
 
 func TestTextEstimatedSaysEstimated(t *testing.T) {
@@ -119,6 +124,7 @@ func TestTextStripsControls(t *testing.T) {
 	n.PhysicalOp = "Clustered Index Scan"
 	n.LogicalOp = "Clustered Index Scan"
 	n.Object = "[dbo].[evil\x1b[2J\u0085x\n## Timing]"
+	n.Index = "ix\u2028## Timing\u2029end"
 	st.Nodes = []*plan.Node{n}
 	p := &plan.Plan{Engine: plan.EngineSQLServer, Source: "crafted.sqlplan", Statements: []*plan.Statement{st}}
 	out := text(t, p)
@@ -127,7 +133,7 @@ func TestTextStripsControls(t *testing.T) {
 		if r == '\n' {
 			continue
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || unicode.IsControl(r) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || unicode.IsControl(r) || r == 0x2028 || r == 0x2029 {
 			t.Fatalf("output holds control character %U", r)
 		}
 	}
@@ -139,7 +145,7 @@ func TestTextStripsControls(t *testing.T) {
 		if l == "| ## Timing" {
 			quoted++
 		}
-		if strings.Contains(l, "evil[2Jx## Timing") {
+		if strings.Contains(l, "evil[2Jx## Timing].ix## Timingend") {
 			flattened++
 		}
 	}

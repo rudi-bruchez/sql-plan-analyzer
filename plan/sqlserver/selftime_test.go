@@ -285,6 +285,23 @@ func synthetic(t *testing.T, root string) *plan.Statement {
 
 // TestRuleIsolation covers three rules that no plan file distinguishes:
 // removing any of them changes no value on any file of testdata.
+func TestExchangeWaitCappedAtStatement(t *testing.T) {
+	// row_par16: the root Gather Streams reports 1,144 ms on thread 0 in a
+	// 574 ms statement, and its branch contributes 570 ms. Capped at the
+	// statement elapsed the wait is 574 - 570 = 4 ms, not 574.
+	st := statementByID(t, "lab/panel1/row_par16.sqlplan", 1)
+	if st.ElapsedMs == nil || *st.ElapsedMs != 574 {
+		t.Fatalf("statement elapsed = %s, want 574", show(st.ElapsedMs))
+	}
+	n := mustNode(t, st, 0)
+	if !near(n.ExchangeRawElapsedMs, 1144, 0.01) {
+		t.Errorf("node 0 raw elapsed = %s, want 1144 (the raw value is not capped)", show(n.ExchangeRawElapsedMs))
+	}
+	if !near(n.UnexplainedExchangeWaitMs, 4, 0.01) {
+		t.Errorf("node 0 UnexplainedExchangeWaitMs = %s, want 4", show(n.UnexplainedExchangeWaitMs))
+	}
+}
+
 func TestRuleIsolation(t *testing.T) {
 	t.Run("a_cap_on_exchange_child", func(t *testing.T) {
 		// Row mode Hash Match 0 on threads 1 and 2; children: Repartition

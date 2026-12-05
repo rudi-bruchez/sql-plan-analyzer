@@ -38,18 +38,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: sql-plan-analyzer [flags] [file or folder ...]")
 		fs.PrintDefaults()
+		fmt.Fprintln(stderr, "With -format json, each plan is one JSON document on its own line (JSON Lines).")
 	}
 	port := fs.Int("port", 0, "port of the local server; 0 picks any free port, the URL is printed")
 	noBrowser := fs.Bool("no-browser", false, "print the URL without opening a browser")
 	watch := fs.Bool("watch", false, "watch the folders given for new and changed plans")
 	engine := fs.String("engine", "", "sqlserver | postgres, overrides detection")
-	format := fs.String("format", "", "text | json: print the analysis and exit, no server")
+	format := fs.String("format", "", "text | json: print the analysis and exit, no server; json writes one line per plan (JSON Lines)")
 	top := fs.Int("top", textout.DefaultTop, "rows of the top operator sections in text output")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return exitUnsupported
+	}
+	if *top < 1 {
+		fmt.Fprintf(stderr, "-top %d: want 1 or more\n", *top)
 		return exitUnsupported
 	}
 	if *showVersion {

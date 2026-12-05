@@ -16,13 +16,12 @@ type jsonPlan struct {
 	Statements []*plan.Statement `json:"statements"`
 }
 
-// JSON writes p as {"engine", "source", "statements": [...]}, indented.
+// JSON writes p as {"engine", "source", "statements": [...]} on one line
+// followed by a newline, so that several plans make a JSON Lines stream.
 func JSON(w io.Writer, p *plan.Plan) error {
 	doc := jsonPlan{Engine: p.Engine, Source: p.Source, Statements: p.Statements}
 	if doc.Statements == nil {
 		doc.Statements = []*plan.Statement{}
 	}
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	return enc.Encode(doc)
+	return json.NewEncoder(w).Encode(doc)
 }

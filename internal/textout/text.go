@@ -29,9 +29,12 @@ const segmentFold = 1.10
 
 // clean flattens a string to one line, as extract.py 1.6.1 clean does: every
 // C0 and C1 control character is removed (newline and tab included), and DEL.
+// It also removes the Unicode line and paragraph separators (U+2028, U+2029),
+// which are not control characters but which some Markdown and JavaScript
+// renderers break a line at.
 func clean(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029 {
 			return -1
 		}
 		return r
@@ -500,7 +503,7 @@ func dataVolume(o *out, st *plan.Statement, top int) {
 		if n.ActualTotalRows != nil {
 			rows = count(*n.ActualTotalRows) + " rows (measured)"
 		}
-		line := fmt.Sprintf("%d. node %d %s: %s, data %s (%s of the data moved by the statement)", i+1, n.ID, opName(n), rows, bytesStr(*n.DataBytes), pct(*n.DataBytes/total))
+		line := fmt.Sprintf("%d. node %d %s: %s, data %s (%s of the summed operator output)", i+1, n.ID, opName(n), rows, bytesStr(*n.DataBytes), pct(*n.DataBytes/total))
 		if n.RowsRead != nil {
 			line += ", rows read " + count(*n.RowsRead)
 		}
