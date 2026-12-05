@@ -30,7 +30,9 @@ function human(msValue: number): string {
   s -= m * 60;
   if (h > 0) return `${h} h ${m} min ${s} s`;
   if (m > 0) return `${m} min ${s} s`;
-  return `${(msValue / 1000).toFixed(1)} s`;
+  // Tenths are truncated like the whole seconds above, so 59,999 ms reads
+  // 59.9 s and never 60.0 s.
+  return `${(Math.floor(msValue / 100) / 10).toFixed(1)} s`;
 }
 
 /** Milliseconds, with a readable duration from one second up. */
@@ -53,7 +55,10 @@ export function bytes(v: number | null): string {
   if (absent(v)) return NA;
   let x = v;
   let u = 0;
-  while (Math.abs(x) >= 1024 && u < units.length - 1) {
+  // Divide while the value, rounded as it will be written, reaches 1,024:
+  // 1,048,575 bytes is 1,023.999 KB, written 1,024 KB, so it becomes 1 MB.
+  const shown = (n: number, unit: number) => Math.round(Math.abs(n) * (unit === 0 ? 1 : 10)) / (unit === 0 ? 1 : 10);
+  while (shown(x, u) >= 1024 && u < units.length - 1) {
     x /= 1024;
     u++;
   }

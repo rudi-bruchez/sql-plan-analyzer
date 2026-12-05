@@ -10,6 +10,7 @@
     | 'index'
     | 'firstLine'
     | 'estimatedCost'
+    | 'estimatedCostShare'
     | 'elapsedMs'
     | 'cpuMs'
     | 'estRows'
@@ -20,7 +21,7 @@
   const columns: { key: Key; label: string; title: string; numeric: boolean }[] = [
     { key: 'firstLine', label: 'Statement', title: 'Statement text, first line', numeric: false },
     { key: 'estimatedCost', label: 'Est. cost', title: 'Estimated subtree cost (an estimate, not a measurement)', numeric: true },
-    { key: 'estimatedCost', label: 'Est. share', title: 'Share of the batch estimated cost (an estimate)', numeric: true },
+    { key: 'estimatedCostShare', label: 'Est. share', title: 'Share of the batch estimated cost (an estimate)', numeric: true },
     { key: 'elapsedMs', label: 'Elapsed', title: 'Measured elapsed time (QueryTimeStats)', numeric: true },
     { key: 'cpuMs', label: 'CPU', title: 'Measured CPU time (QueryTimeStats)', numeric: true },
     { key: 'estRows', label: 'Est. rows', title: 'Estimated rows of the root operator', numeric: true },
@@ -33,8 +34,6 @@
   let sortCol = $state(-1);
   let descending = $state(false);
   let folded: Record<number, boolean> = $state({});
-
-  const total = $derived(($summary?.statements ?? []).reduce((a, s) => a + s.estimatedCost, 0));
 
   function sortBy(i: number) {
     if (sortCol === i) {
@@ -98,7 +97,7 @@
       case 1:
         return num(s.estimatedCost);
       case 2:
-        return total > 0 ? share(s.estimatedCost / total) : 'n/a';
+        return share(s.estimatedCostShare);
       case 3:
         return ms(s.elapsedMs);
       case 4:

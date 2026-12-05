@@ -4,26 +4,18 @@
   // measured elapsed and CPU, DOP, and the count of warnings and spills.
   import { count, ms, planTypeWords } from '../lib/format';
   import { tokenize } from '../lib/sql';
-  import { statement } from '../lib/stores';
+  import { currentStatementIndex, statement, summary } from '../lib/stores';
 
   let open = $state(false);
 
   const st = $derived($statement?.statement ?? null);
 
-  const firstLine = $derived.by(() => {
-    if (!st) return '';
-    for (const l of st.text.split('\n')) if (l.trim()) return l.trim();
-    return st.kind;
-  });
-
-  const warnings = $derived.by(() => {
-    if (!st) return [];
-    return [...st.warnings, ...st.nodes.flatMap((n) => n.warnings)];
-  });
-
-  // A spill is counted once per operator, whatever the number of spill
-  // warnings it has (SpillToTempDb comes with SortSpillDetails).
-  const spills = $derived(new Set(warnings.filter((w) => /spill/i.test(w.kind)).map((w) => w.nodeId)).size);
+  // The counts and the first line come from the server's statement summary
+  // (internal/server summarize), never recomputed here.
+  const sum = $derived($summary?.statements.find((s) => s.index === $currentStatementIndex) ?? null);
+  const firstLine = $derived(sum?.firstLine || st?.kind || '');
+  const warnings = $derived(sum?.warningCount ?? null);
+  const spills = $derived(sum?.spillCount ?? null);
 
   const tokens = $derived(open && st ? tokenize(st.text) : []);
 </script>
@@ -48,8 +40,8 @@
           ><span class="k">CPU</span> <span class:na={st.cpuMs === null}>{ms(st.cpuMs)}</span></span
         >
         <span class="fact"><span class="k">DOP</span> {st.dop > 0 ? count(st.dop) : 'n/a'}</span>
-        <span class="fact" class:alert={warnings.length > 0}><span class="k">Warnings</span> {warnings.length}</span>
-        <span class="fact" class:alert={spills > 0}><span class="k">Spills</span> {spills}</span>
+        <span class="fact" class:alert={(warnings ?? 0) > 0}><span class="k">Warnings</span> {count(warnings)}</span>
+        <span class="fact" class:alert={(spills ?? 0) > 0}><span class="k">Spills</span> {count(spills)}</span>
         {#if st.textTruncated}
           <span class="fact alert" title="A statement text of 3,999 characters or more">text probably truncated by SQL Server</span>
         {/if}

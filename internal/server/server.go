@@ -20,6 +20,7 @@ import (
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/layout"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
+	"github.com/rudi-bruchez/sql-plan-analyzer/plan/analysis"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan/sqlserver"
 )
 
@@ -355,20 +356,26 @@ func (s *Server) loadedPlan(w http.ResponseWriter, r *http.Request) (*Entry, boo
 // StatementSummary is one statement of the statements tree, with what the
 // batch Overview adds up (spec 9.6).
 type StatementSummary struct {
-	Index          int            `json:"index"`
-	ParentIndex    int            `json:"parentIndex"`
-	Kind           string         `json:"kind"`
-	FirstLine      string         `json:"firstLine"`
-	Type           plan.PlanType  `json:"type"`
-	ElapsedMs      *float64       `json:"elapsedMs"`
-	CPUMs          *float64       `json:"cpuMs"`
-	EstimatedCost  float64        `json:"estimatedCost"`
-	EstRows        *float64       `json:"estRows"`
-	ActualRows     *float64       `json:"actualRows"`
-	OperationCount int            `json:"operationCount"`
-	WarningCount   int            `json:"warningCount"`
-	Waits          []plan.Wait    `json:"waits"`
-	Warnings       []plan.Warning `json:"warnings"`
+	Index          int           `json:"index"`
+	ParentIndex    int           `json:"parentIndex"`
+	Kind           string        `json:"kind"`
+	FirstLine      string        `json:"firstLine"`
+	Type           plan.PlanType `json:"type"`
+	ElapsedMs      *float64      `json:"elapsedMs"`
+	CPUMs          *float64      `json:"cpuMs"`
+	EstimatedCost  float64       `json:"estimatedCost"`
+	EstRows        *float64      `json:"estRows"`
+	ActualRows     *float64      `json:"actualRows"`
+	OperationCount int           `json:"operationCount"`
+	WarningCount   int           `json:"warningCount"`
+	// SpillCount is the number of operators with a spill warning, each
+	// counted once whatever the number of its spill warnings.
+	SpillCount int `json:"spillCount"`
+	// EstimatedCostShare is the statement's estimated cost over the sum of
+	// the estimated costs of the plan's statements; null when that sum is 0.
+	EstimatedCostShare *float64       `json:"estimatedCostShare"`
+	Waits              []plan.Wait    `json:"waits"`
+	Warnings           []plan.Warning `json:"warnings"`
 }
 
 // PlanSummary is the plan header and its statements.
@@ -410,6 +417,13 @@ func summarize(st *plan.Statement) StatementSummary {
 		sum.Warnings = append(sum.Warnings, n.Warnings...)
 	}
 	sum.WarningCount = len(sum.Warnings)
+	spilling := map[int]bool{}
+	for _, w := range sum.Warnings {
+		if analysis.IsSpill(w.Kind) {
+			spilling[w.NodeID] = true
+		}
+	}
+	sum.SpillCount = len(spilling)
 	return sum
 }
 
@@ -419,8 +433,10 @@ func (s *Server) getPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ps := PlanSummary{ID: e.ID, Name: e.Name, Engine: e.Engine, Statements: make([]StatementSummary, len(e.Plan.Statements))}
+	shares := costShares(e.Plan.Statements)
 	for i, st := range e.Plan.Statements {
 		ps.Statements[i] = summarize(st)
+		ps.Statements[i].EstimatedCostShare = shares[i]
 	}
 	writeJSON(w, http.StatusOK, ps)
 }
@@ -718,4 +734,22 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			fl.Flush()
 		}
 	}
+}
+
+// costShares returns each statement's estimated cost over the batch total,
+// nil for every statement when the total is not positive.
+func costShares(sts []*plan.Statement) []*float64 {
+	out := make([]*float64, len(sts))
+	var total float64
+	for _, st := range sts {
+		total += st.EstimatedCost
+	}
+	if !(total > 0) {
+		return out
+	}
+	for i, st := range sts {
+		v := st.EstimatedCost / total
+		out[i] = &v
+	}
+	return out
 }

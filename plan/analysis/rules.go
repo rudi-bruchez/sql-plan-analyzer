@@ -188,11 +188,21 @@ func planWarnings(st *plan.Statement) []plan.Finding {
 	return out
 }
 
-func warningText(kind string) (plan.Severity, string, string) {
+// IsSpill reports whether a warning kind is a spill to tempdb.
+func IsSpill(kind string) bool {
 	switch kind {
 	case "SpillToTempDb", "SortSpillDetails", "HashSpillDetails", "ExchangeSpillDetails":
+		return true
+	}
+	return false
+}
+
+func warningText(kind string) (plan.Severity, string, string) {
+	if IsSpill(kind) {
 		return plan.SeverityWarning, "Spill to tempdb (" + kind + ")",
 			"The operator ran out of the memory it was granted and wrote rows to tempdb. The level and the pages written tell how much; a spill usually follows an underestimate of rows or row size."
+	}
+	switch kind {
 	case "PlanAffectingConvert":
 		return plan.SeverityWarning, "Conversion affecting the plan",
 			"A conversion on a column can prevent a seek or blur the cardinality estimate. Check the data types compared on each side."

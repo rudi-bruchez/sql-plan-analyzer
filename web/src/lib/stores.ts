@@ -48,23 +48,15 @@ export const errorMessage = writable<string>('');
 
 export const SAVE_DELAY_MS = 500;
 
+// No PUT before a GET has succeeded: PUT replaces the whole file, so saving
+// after a failed GET would write {} plus one key over the user's settings.
+// A change made before the GET answers is kept in pending and merged into
+// what the GET returns, then saved.
 let loaded = false;
+let pending: Settings = {};
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-/** Loads the settings, then saves them 500 ms after the last change. */
-export async function loadSettings(): Promise<void> {
-  try {
-    const s = await api<Settings>('/api/v1/settings');
-    settings.set(s ?? {});
-    if (typeof s?.metric === 'string') metric.set(s.metric);
-  } catch (e) {
-    errorMessage.set(message(e));
-  }
-  loaded = true;
-}
-
-settings.subscribe((s) => {
-  if (!loaded) return;
+function save(s: Settings): void {
   clearTimeout(timer);
   timer = setTimeout(() => {
     api('/api/v1/settings', {
@@ -73,15 +65,43 @@ settings.subscribe((s) => {
       body: JSON.stringify(s),
     }).catch((e) => errorMessage.set(message(e)));
   }, SAVE_DELAY_MS);
+}
+
+/** Loads the settings, then saves them 500 ms after the last change. */
+export async function loadSettings(): Promise<void> {
+  let s: Settings;
+  try {
+    s = (await api<Settings>('/api/v1/settings')) ?? {};
+  } catch (e) {
+    errorMessage.set(message(e));
+    return;
+  }
+  const changed = Object.keys(pending).length > 0;
+  const merged = { ...s, ...pending };
+  pending = {};
+  loaded = true;
+  settings.set(merged);
+  if (!changed) clearTimeout(timer);
+  if (typeof merged.metric === 'string') metric.set(merged.metric);
+}
+
+settings.subscribe((s) => {
+  if (loaded) save(s);
 });
 
+let metricSeen = false;
 metric.subscribe((m) => {
-  if (!loaded || get(settings).metric === m) return;
-  settings.update((s) => ({ ...s, metric: m }));
+  // The first call is the store's initial value, not a change.
+  if (!metricSeen) {
+    metricSeen = true;
+    return;
+  }
+  if (get(settings).metric !== m) setSetting('metric', m);
 });
 
 /** Changes one setting. */
 export function setSetting<K extends keyof Settings>(key: K, value: Settings[K]): void {
+  if (!loaded) pending = { ...pending, [key]: value };
   settings.update((s) => ({ ...s, [key]: value }));
 }
 
@@ -114,21 +134,30 @@ function clearStatement(): void {
   pinnedNodeIds.set([]);
 }
 
-/** Opens a plan: reloads it first when its file changed (spec 9.2). */
+let planRequest = 0;
+
+/**
+ * Opens a plan: reloads it first when its file changed (spec 9.2). Only the
+ * last click counts: an earlier request that answers late is dropped.
+ */
 export async function openPlan(item: PlanItem): Promise<void> {
+  const req = ++planRequest;
   errorMessage.set('');
   try {
     if (item.changed) {
       await api<PlanItem>(`/api/v1/plans/${encodeURIComponent(item.id)}/reload`, { method: 'POST' });
+      if (req !== planRequest) return;
       await refreshPlans();
     }
     const s = await api<PlanSummary>(`/api/v1/plans/${encodeURIComponent(item.id)}`);
+    if (req !== planRequest) return;
     currentPlanId.set(item.id);
     summary.set(s);
     clearStatement();
     const first = s.statements.find((st) => st.operationCount > 0) ?? s.statements[0];
     if (first) await openStatement(first.index);
   } catch (e) {
+    if (req !== planRequest) return;
     clearPlan();
     errorMessage.set(message(e));
   }

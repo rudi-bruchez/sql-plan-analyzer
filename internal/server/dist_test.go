@@ -22,8 +22,8 @@ var externalRefs = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(?:src|href)\s*=\s*["']?\s*//[^/\s"'>]`),
 	regexp.MustCompile(`(?i)\burl\(\s*["']?\s*https?://`),
 	regexp.MustCompile(`(?i)\burl\(\s*["']?\s*//[^/\s"')]`),
-	regexp.MustCompile(`\bimport\s*\(?\s*["'`+"`"+`]\s*https?://`),
-	regexp.MustCompile(`\bfrom\s*["'`+"`"+`]\s*https?://`),
+	regexp.MustCompile(`\bimport\s*\(?\s*["'` + "`" + `]\s*https?://`),
+	regexp.MustCompile(`\bfrom\s*["'` + "`" + `]\s*https?://`),
 	regexp.MustCompile(`@import\s+["']?\s*https?://`),
 }
 

@@ -14,6 +14,11 @@ describe('format', () => {
     expect(bytes(2048)).toBe('2 KB');
   });
 
+  it('carries to the next unit instead of rounding up to its limit', () => {
+    expect(ms(59999)).toBe('59,999 ms (59.9 s)');
+    expect(bytes(1048575)).toBe('1 MB');
+  });
+
   it('writes n/a for a share that is not available, never 0 %', () => {
     expect(share(null)).toBe('n/a');
   });

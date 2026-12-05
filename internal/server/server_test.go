@@ -810,3 +810,65 @@ func TestPlanListElapsedSkipsUnmeasured(t *testing.T) {
 		}
 	}
 }
+
+func TestStatementSummarySpills(t *testing.T) {
+	ts := newTestServer(t)
+	e, err := ts.reg.AddFile(testcorpus.Path(t, "corpus/spilltotempdb.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := ts.do(t, "GET", "/api/v1/plans/"+e.ID, ts.token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var ps PlanSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &ps); err != nil {
+		t.Fatal(err)
+	}
+	if len(ps.Statements) != 1 {
+		t.Fatalf("%d statements, want 1", len(ps.Statements))
+	}
+	st := ps.Statements[0]
+	// Node 2 (Sort) has SpillToTempDb and SortSpillDetails: one spilling
+	// operator. Node 3 has ColumnsWithNoStatistics: a warning, no spill.
+	if st.WarningCount != 3 || st.SpillCount != 1 {
+		t.Errorf("warningCount %d spillCount %d, want 3 and 1", st.WarningCount, st.SpillCount)
+	}
+	if st.EstimatedCostShare == nil || *st.EstimatedCostShare != 1 {
+		t.Errorf("estimatedCostShare %v, want 1 for the only statement", st.EstimatedCostShare)
+	}
+}
+
+func TestStatementSummaryCostShare(t *testing.T) {
+	ts := newTestServer(t)
+	e, err := ts.reg.AddFile(testcorpus.Path(t, "corpus/Cursors/Keyset Cursor.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := ts.do(t, "GET", "/api/v1/plans/"+e.ID, ts.token, nil)
+	var ps PlanSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &ps); err != nil {
+		t.Fatal(err)
+	}
+	if len(ps.Statements) != 15 {
+		t.Fatalf("%d statements, want 15", len(ps.Statements))
+	}
+	// StatementSubTreeCost of the plan file: 0.0246729 (PopulateQuery),
+	// 0.0165768 (FetchQuery), 0.013293 (UPDATE), 0.0032875 (SELECT).
+	const total = 0.0246729 + 0.0165768 + 0.013293 + 0.0032875
+	for i, want := range map[int]float64{0: 0, 2: 0.0246729 / total, 3: 0.0165768 / total, 9: 0.013293 / total, 14: 0.0032875 / total} {
+		got := ps.Statements[i].EstimatedCostShare
+		if got == nil || math.Abs(*got-want) > 1e-9 {
+			t.Errorf("statement %d estimatedCostShare %v, want %g", i, got, want)
+		}
+	}
+}
+
+func TestCostSharesZeroTotal(t *testing.T) {
+	sts := []*plan.Statement{{EstimatedCost: 0}, {EstimatedCost: 0}}
+	for i, s := range costShares(sts) {
+		if s != nil {
+			t.Errorf("statement %d share %v, want null when the batch total is 0", i, *s)
+		}
+	}
+}

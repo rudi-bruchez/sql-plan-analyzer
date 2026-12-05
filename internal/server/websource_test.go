@@ -26,8 +26,15 @@ func TestWebSourceHasNoRawHTML(t *testing.T) {
 	}
 	files := 0
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
+		}
+		if d.IsDir() {
+			// Fixtures are plan data for the tests, not page source.
+			if filepath.Base(p) == "fixtures" && filepath.Base(filepath.Dir(p)) == "lib" {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		files++
 		f, err := os.Open(p)

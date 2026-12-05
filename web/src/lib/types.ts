@@ -323,6 +323,10 @@ export interface StatementSummary {
   actualRows: number | null;
   operationCount: number;
   warningCount: number;
+  /** Operators with a spill warning, each counted once. */
+  spillCount: number;
+  /** Estimated cost over the batch total; null when the total is 0. */
+  estimatedCostShare: number | null;
   waits: Wait[];
   warnings: Warning[];
 }
