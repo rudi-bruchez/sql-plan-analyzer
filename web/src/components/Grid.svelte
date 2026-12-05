@@ -235,6 +235,7 @@
       <tbody bind:this={body}>
         {#each rows as r (r.key)}
           <tr
+            data-node={r.nodeId}
             class={rowClass(r)}
             class:selected={selected(r)}
             class:extra={r.kind === 'unattributed' || r.kind === 'exchangeWait'}

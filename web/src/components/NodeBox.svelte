@@ -53,6 +53,7 @@
   role="button"
   tabindex="-1"
   aria-label="{node.physicalOp}, node {node.id}"
+  data-node={node.id}
   onclick={(e) => {
     e.stopPropagation();
     onselect(node.id);
