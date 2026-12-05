@@ -331,6 +331,32 @@ func TestRuleIsolation(t *testing.T) {
 			t.Errorf("exchange wait = %s, want 100", show(n.UnexplainedExchangeWaitMs))
 		}
 	})
+	t.Run("a_uncapped_on_threads_parent_lacks", func(t *testing.T) {
+		// Gather Streams 0 on thread 0 only (elapsed 300) above a
+		// Repartition Streams on threads 1 and 2 (elapsed 280 and 270),
+		// directly or through a Compute Scalar without counters. The
+		// Gather has no value on threads 1 and 2, so the Repartition's
+		// values are left uncapped: contributions 280 and 270, maximum 280.
+		// Wait = 300 - 280 = 20. Capping at a missing value (0) would give
+		// a contribution of 0 and a wait of 300.
+		repartition := func(id int) string {
+			return relOp(id, "Parallelism", "Row", []tc{{1, 280, 5}, {2, 270, 5}},
+				relOp(id+1, "Clustered Index Scan", "Row", []tc{{1, 100, 100}, {2, 90, 90}}))
+		}
+		for _, c := range []struct {
+			name string
+			root string
+		}{
+			{"direct", relOp(0, "Parallelism", "Row", []tc{{0, 300, 1}}, repartition(1))},
+			{"through_compute_scalar", relOp(0, "Parallelism", "Row", []tc{{0, 300, 1}},
+				relOp(1, "Compute Scalar", "Row", nil, repartition(2)))},
+		} {
+			st := synthetic(t, c.root)
+			if n := mustNode(t, st, 0); !near(n.UnexplainedExchangeWaitMs, 20, 0.01) {
+				t.Errorf("%s: Gather wait = %s, want 20", c.name, show(n.UnexplainedExchangeWaitMs))
+			}
+		}
+	})
 	t.Run("b_thread0_excluded", func(t *testing.T) {
 		// A leaf of a parallel zone: thread 0 elapsed 500, threads 1 and 2
 		// 100 and 120. Self elapsed is the maximum over threads other than

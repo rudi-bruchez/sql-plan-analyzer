@@ -51,8 +51,9 @@ func addInto(dst, src map[int]float64) {
 //     contributions of its children, each capped against parentOwn, the
 //     operator doing the subtraction, not the empty pass-through node;
 //   - an exchange child gives its own consumer side value on t, never the
-//     branch below it, capped at parentOwn on t (a thread the parent does
-//     not have is capped at 0);
+//     branch below it, capped at parentOwn on t when the parent has a value
+//     on t, and left uncapped on a thread the parent lacks (a Gather Streams
+//     on thread 0 above a Repartition Streams on threads 1 to n);
 //   - a row mode child gives its own cumulative value;
 //   - a batch child gives the sum of its contiguous batch zone: its own
 //     value plus the contributions of its children by these same rules,
@@ -67,7 +68,10 @@ func contribution(child *plan.Node, parentOwn map[int]float64, key counterKey) m
 		}
 	case child.Exchange:
 		for t, v := range threadValues(child, key) {
-			out[t] = min(v, parentOwn[t])
+			if p, ok := parentOwn[t]; ok {
+				v = min(v, p)
+			}
+			out[t] = v
 		}
 	case isBatch(child):
 		addInto(out, threadValues(child, key))
