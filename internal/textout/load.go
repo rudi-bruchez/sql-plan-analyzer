@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan/analysis"
@@ -88,6 +89,8 @@ func LoadBytes(name string, data, companion []byte, engine plan.Engine) (*plan.P
 	if err != nil {
 		return nil, err
 	}
+	// The load time: statistics are judged old against it (spec 9.6).
+	now := time.Now()
 	if companion != nil {
 		// A .sql file saved by SSMS may be UTF-16 or carry a byte order
 		// mark: Decode handles both (it strips an XML prolog, which a SQL
@@ -100,6 +103,7 @@ func LoadBytes(name string, data, companion []byte, engine plan.Engine) (*plan.P
 	}
 	for _, st := range p.Statements {
 		st.Findings = analysis.Run(st)
+		analysis.Annotate(st, now)
 	}
 	return p, nil
 }

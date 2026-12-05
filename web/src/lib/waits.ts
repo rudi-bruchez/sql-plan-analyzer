@@ -15,16 +15,22 @@ const EXACT: Record<string, string> = {
   WRITELOG: 'Waiting for the transaction log to be written to disk at commit.',
 };
 
+// The batch mode hash table waits (HT*), named exactly: a prefix "HT" would
+// also match unrelated types such as HTTP_START.
+for (const t of ['HTBUILD', 'HTDELETE', 'HTMEMO', 'HTREINIT', 'HTREPARTITION']) {
+  EXACT[t] = 'Batch mode hash table work (build, delete, memory, repartition) synchronizing between threads.';
+}
+
 const PREFIXES: [string, string][] = [
   ['PAGEIOLATCH_', 'Waiting for a data page to be read from disk into the buffer pool.'],
   ['LCK_M_', 'Waiting for a lock held by another session (blocking).'],
-  ['HT', 'Batch mode hash table work (build, repartition, memory) synchronizing between threads.'],
   ['BP', 'Batch mode bitmap or batch processing synchronization between threads.'],
 ];
 
 /** The meaning of a wait type, or null when the table has none. */
 export function waitMeaning(type: string): string | null {
-  if (type in EXACT) return EXACT[type];
+  // Own keys only: a plan's WaitType is untrusted text ("toString").
+  if (Object.hasOwn(EXACT, type)) return EXACT[type];
   for (const [p, m] of PREFIXES) if (type.startsWith(p)) return m;
   return null;
 }

@@ -342,3 +342,23 @@ func TestTextSegmentRowsBasis(t *testing.T) {
 		t.Errorf("txt_est: segment line does not say estimated rows")
 	}
 }
+
+// TestTextReadsOverviewFields: the parameter difference and the
+// non-default SET options are the Go fields the page reads too.
+func TestTextReadsOverviewFields(t *testing.T) {
+	out := text(t, load(t, testcorpus.Find(t, "inequality_index.sqlplan")))
+	if !strings.Contains(out, "runtime '2009-01-01 00:00:00.000' (differs)") {
+		t.Error("inequality_index: the differing parameter is not marked")
+	}
+	const xmlPlan = `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.564" Build="16.0.4265.3"><BatchSequence><Batch><Statements><StmtSimple StatementText="SELECT 1 FROM t" StatementId="1" StatementType="SELECT"><StatementSetOptions ANSI_NULLS="false" ARITHABORT="true" QUOTED_IDENTIFIER="true"/><QueryPlan DegreeOfParallelism="1"><RelOp NodeId="0" PhysicalOp="Constant Scan" LogicalOp="Constant Scan" EstimateRows="1" EstimatedTotalSubtreeCost="0.001"><ConstantScan/></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
+	p, err := LoadBytes("synthetic.sqlplan", []byte(xmlPlan), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Statements[0].NonDefaultSetOptions; len(got) != 1 || got[0] != "ANSI_NULLS" {
+		t.Errorf("nonDefaultSetOptions %v, want [ANSI_NULLS]", got)
+	}
+	if out := text(t, p); !strings.Contains(out, "SET options not at their default: ANSI_NULLS false.") {
+		t.Errorf("text lacks the non-default SET line:\n%s", out)
+	}
+}

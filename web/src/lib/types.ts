@@ -57,6 +57,10 @@ export interface Statement {
   waitRatio: number | null;
   /** QueryPlan UsePlan="1": a USE PLAN hint or Query Store forced the plan (Go). */
   planForced: boolean;
+  /** The root's actual rows, or the first operator's down the first-child line when the root has no counters (Go). */
+  rowsReturned: number | null;
+  /** SET options whose value is not the default (Go: analysis.SetOptionDefaults). */
+  nonDefaultSetOptions: string[];
   memory: MemoryGrant | null;
   /** Operators with a memory fraction, in node order (Go). */
   memoryOperators: MemoryOperator[];
@@ -239,6 +243,10 @@ export interface StatsUsage {
   lastUpdate: string;
   modificationCount: number | null;
   samplingPercent: number | null;
+  /** Highlights decided by Go (analysis.MarkStatistics): older than 30 days at load, modifications over max(500, 20 % of the table), sampled under 10 %. */
+  old: boolean;
+  highModifications: boolean;
+  lowSampling: boolean;
 }
 
 export interface Parameter {
@@ -246,6 +254,8 @@ export interface Parameter {
   type: string;
   compiled: string;
   runtime: string;
+  /** Both values given and different (Go). */
+  differs: boolean;
 }
 
 export interface MissingIndex {

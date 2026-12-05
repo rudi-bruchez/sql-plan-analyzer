@@ -608,7 +608,37 @@ func TestOverviewValues(t *testing.T) {
 	m := st.MemoryOperators[0]
 	if m.FractionOutput == nil || *m.FractionOutput != 0.993151 || m.UsedKB == nil || *m.UsedKB != 976 ||
 		m.UsedOfGrant == nil || math.Abs(*m.UsedOfGrant-976.0/6808) > 1e-12 {
-		t.Errorf("node 5 memory %+v", m)
+		t.Errorf("node 5 memory: fractionOutput %v, usedKb %v, usedOfGrant %v; want 0.993151, 976, 976/6808", fval(m.FractionOutput), fval(m.UsedKB), fval(m.UsedOfGrant))
+	}
+	// The root Compute Scalar has no counters; the Stream Aggregate below it
+	// returned the statement's one row.
+	if st.RowsReturned == nil || *st.RowsReturned != 1 {
+		t.Errorf("rowsReturned %v, want 1 (node 2, the root has no counters)", fval(st.RowsReturned))
+	}
+}
+
+// TestWaitWithoutTime: a Wait whose WaitTimeMs is missing or unreadable is
+// skipped, never a measured 0 ms; the other waits are kept.
+func TestWaitWithoutTime(t *testing.T) {
+	const xmlPlan = `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.564" Build="16.0.4265.3"><BatchSequence><Batch><Statements><StmtSimple StatementText="SELECT 1" StatementId="1" StatementType="SELECT"><QueryPlan DegreeOfParallelism="1"><WaitStats><Wait WaitType="LCK_M_X"/><Wait WaitType="LATCH_EX" WaitTimeMs="abc" WaitCount="1"/><Wait WaitType="PAGEIOLATCH_SH" WaitTimeMs="4" WaitCount="2"/></WaitStats><QueryTimeStats ElapsedTime="8" CpuTime="1"/></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
+	p, err := Read(strings.NewReader(xmlPlan), "synthetic.sqlplan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := p.Statements[0]
+	if len(st.Waits) != 1 || st.Waits[0] != (plan.Wait{Type: "PAGEIOLATCH_SH", TimeMs: 4, Count: 2}) {
+		t.Errorf("waits %+v, want only PAGEIOLATCH_SH 4 ms", st.Waits)
+	}
+	if st.WaitRatio == nil || *st.WaitRatio != 0.5 {
+		t.Errorf("waitRatio %v, want 0.5", fval(st.WaitRatio))
+	}
+}
+
+// TestParameterDiffers: Differs is set when both values are given and differ.
+func TestParameterDiffers(t *testing.T) {
+	st := readFile(t, testcorpus.Path(t, "lab/capture/forced_qs.sqlplan")).Statements[0]
+	if len(st.Parameters) != 1 || st.Parameters[0].Differs {
+		t.Errorf("forced_qs parameters %+v, want @a with equal values, Differs false", st.Parameters)
 	}
 }
 

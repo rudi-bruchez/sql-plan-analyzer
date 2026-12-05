@@ -32,6 +32,19 @@ func computeOverview(st *plan.Statement) {
 			st.PlanForced = true
 		}
 	}
+	if st.Type != plan.PlanEstimated {
+		for n := st.Root(); n != nil; {
+			if n.ActualTotalRows != nil {
+				v := *n.ActualTotalRows
+				st.RowsReturned = &v
+				break
+			}
+			if len(n.Children) == 0 {
+				break
+			}
+			n = n.Children[0]
+		}
+	}
 	m := st.Memory
 	if m != nil && m.GrantedMemory != nil && m.MaxUsedMemory != nil && *m.GrantedMemory > 0 {
 		f := *m.MaxUsedMemory / *m.GrantedMemory

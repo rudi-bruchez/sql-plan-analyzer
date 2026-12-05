@@ -4,6 +4,7 @@
   // values come from lib/overview.ts, which only arranges what the server
   // sent; a row about an operator selects it, a missing index row opens its
   // tab, a statement row of the batch opens that statement.
+  import { onDestroy } from 'svelte';
   import { groupText, type Prop } from '../lib/properties';
   import { batchOverview, overviewGroups } from '../lib/overview';
   import { copyText } from '../lib/grid';
@@ -11,6 +12,8 @@
 
   let folded = $state<Record<string, boolean>>({});
   let copied = $state('');
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => clearTimeout(copyTimer));
 
   const st = $derived($statement?.statement ?? null);
   const batch = $derived($batchSelected && $summary !== null && $summary.statements.length > 1);
@@ -18,7 +21,8 @@
 
   async function copy(text: string, what: string) {
     copied = (await copyText(text)) ? `${what} copied` : 'Copy refused by the browser';
-    setTimeout(() => (copied = ''), 1500);
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => (copied = ''), 1500);
   }
 
   function valueOf(p: Prop): string {

@@ -458,7 +458,7 @@ func paramMismatch(st *plan.Statement) []plan.Finding {
 	var out []plan.Finding
 	var diffs []string
 	for _, p := range st.Parameters {
-		if p.Compiled != "" && p.Runtime != "" && p.Compiled != p.Runtime {
+		if p.Differs {
 			diffs = append(diffs, fmt.Sprintf("%s compiled %s, runtime %s", p.Name, p.Compiled, p.Runtime))
 		}
 	}

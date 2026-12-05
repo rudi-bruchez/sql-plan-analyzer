@@ -133,6 +133,7 @@ func statement(o *out, st *plan.Statement, top int) {
 	parallelism(o, st)
 	o.section("Parameters")
 	parameters(o, st)
+	setOptions(o, st)
 	o.section("Memory grant")
 	memory(o, st)
 	o.section("Waits")
@@ -586,12 +587,26 @@ func parameters(o *out, st *plan.Statement) {
 		line := fmt.Sprintf("- %s %s: compiled %s", p.Name, p.Type, orNone(p.Compiled))
 		if st.Type != plan.PlanEstimated {
 			line += ", runtime " + orNone(p.Runtime)
-			if p.Runtime != "" && p.Compiled != "" && p.Runtime != p.Compiled {
+			if p.Differs {
 				line += " (differs)"
 			}
 		}
 		o.put(line)
 	}
+}
+
+// setOptions prints, at the end of the Parameters section, the SET
+// options that differ from the defaults (analysis.SetOptionDefaults,
+// decided in st.NonDefaultSetOptions); nothing when none does.
+func setOptions(o *out, st *plan.Statement) {
+	if len(st.NonDefaultSetOptions) == 0 {
+		return
+	}
+	var parts []string
+	for _, name := range st.NonDefaultSetOptions {
+		parts = append(parts, name+" "+attr(st, "SetOptions."+name))
+	}
+	o.line("SET options not at their default: %s.", strings.Join(parts, ", "))
 }
 
 func orNone(s string) string {

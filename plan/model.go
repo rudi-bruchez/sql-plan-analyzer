@@ -89,6 +89,14 @@ type Statement struct {
 	// or by Query Store; the plan does not say which (spec 9.6).
 	PlanForced bool         `json:"planForced"`
 	Memory     *MemoryGrant `json:"memory"`
+	// RowsReturned is the root's actual rows, or, when the root has no
+	// counters (a Compute Scalar), those of the first operator down its
+	// first-child line that has them; nil on an estimated plan or when none
+	// has counters.
+	RowsReturned *float64 `json:"rowsReturned"`
+	// NonDefaultSetOptions names the SET options whose value differs from
+	// analysis.SetOptionDefaults, in plan order (analysis.MarkSetOptions).
+	NonDefaultSetOptions []string `json:"nonDefaultSetOptions"`
 	// MemoryOperators are the operators with a memory fraction (sorts,
 	// hashes, exchanges, spools), in node order, for the Overview.
 	MemoryOperators []MemoryOperator `json:"memoryOperators"`
@@ -103,17 +111,18 @@ type Statement struct {
 // NewStatement returns a statement with ParentIndex -1 and empty slices.
 func NewStatement() *Statement {
 	return &Statement{
-		ParentIndex:     -1,
-		Nodes:           []*Node{},
-		Attributes:      []Attribute{},
-		Waits:           []Wait{},
-		StatsUsage:      []StatsUsage{},
-		Parameters:      []Parameter{},
-		MissingIndexes:  []MissingIndex{},
-		MemoryOperators: []MemoryOperator{},
-		Warnings:        []Warning{},
-		Findings:        []Finding{},
-		Tabs:            NewTabs(),
+		ParentIndex:          -1,
+		Nodes:                []*Node{},
+		Attributes:           []Attribute{},
+		Waits:                []Wait{},
+		StatsUsage:           []StatsUsage{},
+		Parameters:           []Parameter{},
+		MissingIndexes:       []MissingIndex{},
+		MemoryOperators:      []MemoryOperator{},
+		NonDefaultSetOptions: []string{},
+		Warnings:             []Warning{},
+		Findings:             []Finding{},
+		Tabs:                 NewTabs(),
 	}
 }
 
@@ -350,6 +359,12 @@ type StatsUsage struct {
 	LastUpdate        string   `json:"lastUpdate"`
 	ModificationCount *float64 `json:"modificationCount"`
 	SamplingPercent   *float64 `json:"samplingPercent"`
+	// Old, HighModifications and LowSampling are the Overview's highlights
+	// (spec 9.6), decided by analysis.MarkStatistics with the thresholds of
+	// plan/analysis/thresholds.go; false when the value is unknown.
+	Old               bool `json:"old"`
+	HighModifications bool `json:"highModifications"`
+	LowSampling       bool `json:"lowSampling"`
 }
 
 // Parameter is one parameter of the statement.
@@ -358,6 +373,8 @@ type Parameter struct {
 	Type     string `json:"type"`
 	Compiled string `json:"compiled"`
 	Runtime  string `json:"runtime"`
+	// Differs: both values are given and they are not the same text.
+	Differs bool `json:"differs"`
 }
 
 // MissingIndex is one missing index suggestion.
@@ -469,6 +486,9 @@ func (s Statement) MarshalJSON() ([]byte, error) {
 	}
 	if a.MemoryOperators == nil {
 		a.MemoryOperators = []MemoryOperator{}
+	}
+	if a.NonDefaultSetOptions == nil {
+		a.NonDefaultSetOptions = []string{}
 	}
 	if a.MissingIndexes == nil {
 		a.MissingIndexes = []MissingIndex{}

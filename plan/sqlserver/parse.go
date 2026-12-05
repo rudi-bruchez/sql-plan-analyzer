@@ -347,8 +347,14 @@ func (b *builder) queryPlan(st *plan.Statement, qp *elem) {
 	}
 	// WaitStats: one Wait per element, longest first (spec 9.6); showplan
 	// gives no signal time.
+	// A Wait without a readable WaitTimeMs is skipped: it is not a wait of
+	// 0 ms, and a measured zero must not be shown for it.
 	for _, w := range qp.child("WaitStats").all("Wait") {
-		st.Waits = append(st.Waits, plan.Wait{Type: w.str("WaitType"), TimeMs: w.num("WaitTimeMs"), Count: w.num("WaitCount")})
+		t := w.numPtr("WaitTimeMs")
+		if t == nil {
+			continue
+		}
+		st.Waits = append(st.Waits, plan.Wait{Type: w.str("WaitType"), TimeMs: *t, Count: w.num("WaitCount")})
 	}
 	sort.SliceStable(st.Waits, func(i, j int) bool { return st.Waits[i].TimeMs > st.Waits[j].TimeMs })
 	if ts := qp.child("ThreadStat"); ts != nil {
@@ -648,6 +654,8 @@ func readParameters(pl *elem) []plan.Parameter {
 			Compiled: c.str("ParameterCompiledValue"),
 			Runtime:  c.str("ParameterRuntimeValue"),
 		})
+		p := &out[len(out)-1]
+		p.Differs = p.Compiled != "" && p.Runtime != "" && p.Compiled != p.Runtime
 	}
 	return out
 }

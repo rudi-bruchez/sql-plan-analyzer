@@ -8,7 +8,7 @@
 import { bytes, count, ms, NA, num, share } from './format';
 import type { Group, Prop } from './properties';
 import { operatorName } from './topops';
-import type { Finding, PlanSummary, Statement, StatementSummary, Wait, Warning } from './types';
+import type { Finding, PlanSummary, Statement, StatementSummary, StatsUsage, Wait, Warning } from './types';
 import { waitMeaning } from './waits';
 
 export const OVERVIEW_GROUPS = [
@@ -52,7 +52,7 @@ function waitRows(waits: Wait[], total: number | null, r: number | null): Prop[]
   const rows = waits.map((w) =>
     row(w.type, `${ms(w.timeMs)} (${count(w.count)} waits)`, {
       names: [w.type, 'WaitStats'],
-      note: waitMeaning(w.type) ?? undefined,
+      note: ['measured', waitMeaning(w.type)].filter(Boolean).join(': '),
       bar: longest > 0 ? w.timeMs / longest : 0,
     }),
   );
@@ -94,22 +94,22 @@ function attrs(st: Statement): Map<string, string> {
   return new Map(st.attributes.map((a) => [a.name, a.value]));
 }
 
-/** The SET options a session gets from current drivers: a static table. */
-const SET_DEFAULTS: Record<string, string> = {
-  ANSI_NULLS: 'true',
-  ANSI_PADDING: 'true',
-  ANSI_WARNINGS: 'true',
-  CONCAT_NULL_YIELDS_NULL: 'true',
-  QUOTED_IDENTIFIER: 'true',
-  NUMERIC_ROUNDABORT: 'false',
-};
-
 /** StatementParameterizationType as measured in Task 0 (lab/capture/README.md). */
 const PARAMETERIZATION: Record<string, string> = {
   '0': 'not parameterized (0)',
   '1': 'parameterized by the client, sp_executesql (1)',
   '2': 'auto-parameterized (2)',
 };
+
+/** The highlights Go decided on a statistics row, as a severity and a note. */
+function statsMarks(s: StatsUsage): Partial<Prop> {
+  const why = [
+    s.old ? 'old: last update more than 30 days before the plan was loaded' : '',
+    s.highModifications ? 'many modifications since the update' : '',
+    s.lowSampling ? 'sampled under 10 %' : '',
+  ].filter(Boolean);
+  return why.length ? { severity: 'warning', note: why.join('; ') } : {};
+}
 
 function finding(st: Statement, ruleId: string): Finding[] {
   return st.findings.filter((f) => f.ruleId === ruleId);
@@ -144,8 +144,7 @@ export function overviewGroups(st: Statement): Group[] {
     const m = /^ThreadStat\.ThreadReservation\[(.*)\]\.ReservedThreads$/.exec(k);
     if (m) add('Execution', row(`Threads reserved, NUMA node ${m[1]}`, v, { names: [k] }));
   }
-  const root = st.nodes[0];
-  if (!estimated && root) add('Execution', row('Rows returned', count(root.actualTotalRows), { names: ['ActualRows'], nodeLink: root.id, note: 'measured' }));
+  if (!estimated && st.nodes.length) add('Execution', row('Rows returned', count(st.rowsReturned), { names: ['rowsReturned', 'ActualRows'], note: 'measured' }));
   if (st.countersInconsistent) {
     add('Execution', row('Counters', INCONSISTENT, { names: ['countersInconsistent'], severity: 'warning', muted: false, note: 'unattributed CPU is not shown; the CPU percentages are taken over the sum of self CPU' }));
   } else if (st.unattributedCpuListed && st.unattributedCpuMs !== null) {
@@ -198,6 +197,7 @@ export function overviewGroups(st: Statement): Group[] {
       row(`${s.table} ${s.name}`, `last update ${s.lastUpdate || NA}, ${count(s.modificationCount)} modifications, sampled ${s.samplingPercent === null ? NA : num(s.samplingPercent) + ' %'}`, {
         names: ['StatisticsInfo', s.name],
         muted: false,
+        ...statsMarks(s),
       }),
     );
   }
@@ -241,8 +241,7 @@ export function overviewGroups(st: Statement): Group[] {
   for (const [k, v] of a) {
     const o = /^SetOptions\.(.*)$/.exec(k);
     if (!o) continue;
-    const def = SET_DEFAULTS[o[1]];
-    const off = def !== undefined && def !== v;
+    const off = st.nonDefaultSetOptions.includes(o[1]);
     add('Compilation', row(`SET ${o[1]}`, v, { names: [k], muted: false, ...(off ? { severity: 'warning' as const, note: 'not the default' } : {}) }));
   }
   comp('Trace flags at compile time', 'TraceFlags.Compile');
@@ -251,14 +250,13 @@ export function overviewGroups(st: Statement): Group[] {
 
   // Parameters.
   for (const p of st.parameters) {
-    const differs = !estimated && p.runtime !== '' && p.compiled !== '' && p.runtime !== p.compiled;
     add('Parameters', {
       label: `${p.name} ${p.type}`,
       names: [p.name],
       estimated: p.compiled || NA,
       actual: estimated ? NA : p.runtime || NA,
       muted: false,
-      ...(differs ? { severity: 'warning' as const, note: 'compiled and runtime values differ' } : {}),
+      ...(p.differs ? { severity: 'warning' as const, note: 'compiled and runtime values differ' } : {}),
     });
   }
   if (st.parameters.length === 0) add('Parameters', row('Parameters', 'none', { muted: true }));

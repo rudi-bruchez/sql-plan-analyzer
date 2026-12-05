@@ -41,6 +41,35 @@ describe('overviewGroups', () => {
   });
 });
 
+describe('Go decisions read by the Overview', () => {
+  it('highlights the statistics rows Go flagged, and only those', () => {
+    const st = first(cspt);
+    const rows = overviewGroups(st).find((g) => g.name === 'Statistics used')!.rows;
+    // compute_scalar_pass_through: [nix_activite_inscription] sampled at 2.88 %.
+    expect(st.statsUsage[0].lowSampling).toBe(true);
+    expect(rows[0].severity).toBe('warning');
+    expect(rows[0].note).toContain('sampled under 10 %');
+    const clean = { ...st, statsUsage: st.statsUsage.map((s) => ({ ...s, old: false, highModifications: false, lowSampling: false })) };
+    expect(overviewGroups(clean).find((g) => g.name === 'Statistics used')!.rows.some((r) => r.severity)).toBe(false);
+  });
+
+  it('marks the SET options and the parameters Go flagged', () => {
+    const st = first(forced);
+    const comp = (s: Statement) => overviewGroups(s).find((g) => g.name === 'Compilation')!.rows;
+    expect(comp(st).some((r) => r.label.startsWith('SET ') && r.severity)).toBe(false);
+    const off = comp({ ...st, nonDefaultSetOptions: ['ANSI_NULLS'] }).find((r) => r.label === 'SET ANSI_NULLS')!;
+    expect(off.severity).toBe('warning');
+    const params = (s: Statement) => overviewGroups(s).find((g) => g.name === 'Parameters')!.rows[0];
+    expect(params(st).severity).toBeUndefined();
+    expect(params({ ...st, parameters: st.parameters.map((p) => ({ ...p, differs: true })) }).severity).toBe('warning');
+  });
+
+  it('shows the rows returned Go found below a root without counters', () => {
+    const exec = overviewGroups(first(cspt)).find((g) => g.name === 'Execution')!;
+    expect(exec.rows.find((r) => r.label === 'Rows returned')?.value).toBe('1');
+  });
+});
+
 describe('waitMeaning', () => {
   it('explains the common wait types and their prefixes', () => {
     expect(waitMeaning('PAGEIOLATCH_SH')).not.toBeNull();
@@ -48,6 +77,9 @@ describe('waitMeaning', () => {
     expect(waitMeaning('HTBUILD')).not.toBeNull();
     expect(waitMeaning('CXSYNC_PORT')).not.toBeNull();
     expect(waitMeaning('SESSION_WAIT_STATS_CHILDREN')).toBeNull();
+    expect(waitMeaning('HTTP_START')).toBeNull();
+    expect(waitMeaning('toString')).toBeNull();
+    expect(waitMeaning('constructor')).toBeNull();
   });
 });
 

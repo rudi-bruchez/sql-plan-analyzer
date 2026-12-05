@@ -85,7 +85,7 @@ func TestJoinDiagramNoExpand(t *testing.T) {
 
 func TestParametersCompiledRuntime(t *testing.T) {
 	st := onlyStatement(t, testcorpus.Find(t, "inequality_index.sqlplan"))
-	want := plan.Parameter{Name: "@d", Type: "datetime", Compiled: "'2017-06-02 00:00:00.000'", Runtime: "'2009-01-01 00:00:00.000'"}
+	want := plan.Parameter{Name: "@d", Type: "datetime", Compiled: "'2017-06-02 00:00:00.000'", Runtime: "'2009-01-01 00:00:00.000'", Differs: true}
 	if len(st.Parameters) != 1 || st.Parameters[0] != want {
 		t.Errorf("Parameters = %+v, want [%+v]", st.Parameters, want)
 	}

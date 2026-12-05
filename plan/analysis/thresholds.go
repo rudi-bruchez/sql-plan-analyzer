@@ -1,5 +1,7 @@
 package analysis
 
+import "time"
+
 // Thresholds of the analysis rules (spec 10; the values are left to the
 // builder by spec 18, each with its reason).
 
@@ -89,3 +91,36 @@ const MemoryGrantUsedFraction = 0.1
 // an estimate lowered by a row goal for the row goal to be reported: the same
 // factor as an estimate error, the row goal being what made the estimate.
 const RowGoalFactor = EstimateErrorFactor
+
+// StatsOldAfter is the age from which statistics are highlighted as old in
+// the Overview (spec 9.6): a month without an update is long for a table
+// that changes, and the modification count says whether it did.
+const StatsOldAfter = 30 * 24 * time.Hour
+
+// StatsModificationMin and StatsModificationFraction: statistics are
+// highlighted for their modifications when ModificationCount reaches the
+// larger of 500 and a fifth of the table's rows, the auto-update threshold
+// of SQL Server before 2016 (500 + 20 %), which still says when the
+// histogram describes a different table.
+const (
+	StatsModificationMin      = 500
+	StatsModificationFraction = 0.2
+)
+
+// StatsLowSamplingPercent is the sampling rate under which statistics are
+// highlighted: below a tenth of the rows a skewed column's histogram often
+// misses its frequent values.
+const StatsLowSamplingPercent = 10
+
+// SetOptionDefaults are the SET options a session gets from current
+// drivers and SSMS alike; a different value is highlighted. ARITHABORT is
+// left out: SSMS sets it on and most drivers off, so neither value is the
+// default.
+var SetOptionDefaults = map[string]string{
+	"ANSI_NULLS":              "true",
+	"ANSI_PADDING":            "true",
+	"ANSI_WARNINGS":           "true",
+	"CONCAT_NULL_YIELDS_NULL": "true",
+	"QUOTED_IDENTIFIER":       "true",
+	"NUMERIC_ROUNDABORT":      "false",
+}
