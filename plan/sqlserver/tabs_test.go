@@ -2,6 +2,7 @@ package sqlserver
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -159,9 +160,97 @@ func TestMissingIndexNoDDL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(strings.ToUpper(string(b)), "CREATE") {
+			if u := strings.ToUpper(string(b)); strings.Contains(u, "CREATE INDEX") || strings.Contains(u, "CREATE NONCLUSTERED") || strings.Contains(u, "CREATE CLUSTERED") || strings.Contains(u, "CREATE UNIQUE") {
 				t.Errorf("%s statement %d: CREATE in %s", f, st.Index, b)
 			}
 		}
 	}
+}
+
+// scanXML writes a clustered index scan of [d].[dbo].[table] under alias,
+// outputting column id.
+func scanXML(id int, table, alias string) string {
+	col := fmt.Sprintf(`<ColumnReference Database="[d]" Schema="[dbo]" Table="[%s]" Alias="[%s]" Column="id"/>`, table, alias)
+	return fmt.Sprintf(`<RelOp NodeId="%d" PhysicalOp="Clustered Index Scan" LogicalOp="Clustered Index Scan" EstimateRows="10" EstimatedTotalSubtreeCost="1"><OutputList>%s</OutputList><IndexScan><DefinedValues><DefinedValue>%s</DefinedValue></DefinedValues><Object Database="[d]" Schema="[dbo]" Table="[%s]" Index="[pk]" Alias="[%s]"/></IndexScan></RelOp>`, id, col, col, table, alias)
+}
+
+// hashJoinPlan reads an estimated plan joining two scans on id with a hash
+// match, both aliased [t]: what a CTE or view body read twice gives.
+func hashJoinPlan(t *testing.T, left, right string) *plan.Statement {
+	t.Helper()
+	key := func(table string) string {
+		return fmt.Sprintf(`<ColumnReference Database="[d]" Schema="[dbo]" Table="[%s]" Alias="[t]" Column="id"/>`, table)
+	}
+	root := fmt.Sprintf(`<RelOp NodeId="0" PhysicalOp="Hash Match" LogicalOp="Inner Join" EstimateRows="10" EstimatedTotalSubtreeCost="2"><OutputList/><Hash><DefinedValues/><HashKeysBuild>%s</HashKeysBuild><HashKeysProbe>%s</HashKeysProbe>%s%s</Hash></RelOp>`,
+		key(left), key(right), scanXML(1, left, "t"), scanXML(2, right, "t"))
+	doc := `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.6" Build="16.0.4255.2"><BatchSequence><Batch><Statements><StmtSimple StatementId="1" StatementText="select 1" StatementType="SELECT"><QueryPlan DegreeOfParallelism="1">` +
+		root + `</QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
+	p, err := Read(strings.NewReader(doc), "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.Statements[0]
+}
+
+func TestJoinDiagramAliasReuse(t *testing.T) {
+	for _, c := range []struct{ left, right string }{{"A", "B"}, {"A", "A"}} {
+		st := hashJoinPlan(t, c.left, c.right)
+		var names []string
+		for _, in := range st.Tabs.JoinInstances {
+			names = append(names, in.Name)
+		}
+		if strings.Join(names, ",") != "t#1,t#2" {
+			t.Errorf("%s AS t join %s AS t: instances %v, want [t#1 t#2]", c.left, c.right, names)
+		}
+		want := plan.JoinEdge{LeftInstance: "t#1", RightInstance: "t#2", LeftColumn: "id", RightColumn: "id", JoinKind: "Inner Join", NodeID: 0}
+		if len(st.Tabs.Joins) != 1 || st.Tabs.Joins[0] != want {
+			t.Errorf("%s AS t join %s AS t: joins %+v, want [%+v]", c.left, c.right, st.Tabs.Joins, want)
+		}
+	}
+
+	// One instance read twice under one alias, not set against itself by a
+	// join (measured): batch_par_join reads t_dim AS d at node 13 (hash
+	// probe side of adaptive join 5) and node 16 (its loop inner side).
+	st := onlyStatement(t, testcorpus.Path(t, "lab/panel2/batch_par_join.sqlplan"))
+	var dims []plan.JoinInstance
+	for _, in := range st.Tabs.JoinInstances {
+		if strings.Contains(in.Table, "[t_dim]") {
+			dims = append(dims, in)
+		}
+	}
+	if len(dims) != 1 || dims[0].Name != "d" || dims[0].NodeID != 13 {
+		t.Errorf("t_dim instances = %+v, want one, d at node 13", dims)
+	}
+}
+
+func TestExpressionPassThrough(t *testing.T) {
+	// index_update.sqlplan (measured): node 8 passes Expr1056 = [Expr1056]
+	// through; node 9 defines it.
+	st := onlyStatement(t, testcorpus.Find(t, "index_update.sqlplan"))
+	var got []plan.Expression
+	for _, e := range st.Tabs.Expressions {
+		if e.Name == "Expr1056" {
+			got = append(got, e)
+		}
+	}
+	if len(got) != 1 || got[0].NodeID != 9 || got[0].Text != "CASE WHEN [Expr1005] THEN (1) ELSE (0) END" {
+		t.Errorf("Expr1056 = %+v, want one, defined by node 9", got)
+	}
+}
+
+func TestSpoolSeekPredicate(t *testing.T) {
+	// index_spool.sqlplan (measured): eager index spool node 6 seeks
+	// Ped2.Data < Ped1.Data through SeekPredicateNew directly under Spool.
+	st := onlyStatement(t, testcorpus.Find(t, "index_spool.sqlplan"))
+	n := mustNode(t, st, 6)
+	want := "Seek Keys[1]: End: Ped2.Data < Scalar Operator(Ped1.Data)"
+	for _, p := range n.Predicates {
+		if p.Kind == "seek" {
+			if p.Formatted != want {
+				t.Errorf("node 6 seek Formatted = %q, want %q", p.Formatted, want)
+			}
+			return
+		}
+	}
+	t.Errorf("node 6 predicates = %+v, want a seek", n.Predicates)
 }

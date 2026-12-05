@@ -18,6 +18,9 @@ func computeTabs(st *plan.Statement, qp *elem) {
 	if qp == nil || len(st.Nodes) == 0 {
 		return
 	}
+	// Table I/O needs only the nodes: computed even when the RelOp
+	// elements cannot be paired with them.
+	tableIO(st)
 	tc := newTabCtx(st, qp)
 	if tc == nil {
 		return
@@ -25,7 +28,6 @@ func computeTabs(st *plan.Statement, qp *elem) {
 	tc.expressions()
 	tc.queryColumns()
 	tc.joins()
-	tableIO(st)
 }
 
 // formatPredicates fills Predicate.Formatted. A table gets an alias in the
@@ -83,6 +85,17 @@ type tabCtx struct {
 	obj  map[*plan.Node]*elem // Object element of the operator
 	defs map[string]*exprDef
 	seen map[plan.JoinEdge]bool
+	// names is the instance name of each node reading a table (lookups
+	// excepted), set by nameInstances.
+	names map[*plan.Node]string
+	// memo caches exprColumn by name; an entry being computed is
+	// present with ok false, which also stops a cycle.
+	memo map[string]memoCol
+}
+
+type memoCol struct {
+	m  mapped
+	ok bool
 }
 
 // operatorElem returns the operator element of a RelOp, as relOp reads it.
@@ -98,7 +111,7 @@ func operatorElem(el *elem) *elem {
 // newTabCtx pairs the RelOp elements of qp with the statement's nodes,
 // both in pre-order. It returns nil when they do not match.
 func newTabCtx(st *plan.Statement, qp *elem) *tabCtx {
-	tc := &tabCtx{st: st, rel: map[*plan.Node]*elem{}, op: map[*plan.Node]*elem{}, obj: map[*plan.Node]*elem{}, defs: map[string]*exprDef{}, seen: map[plan.JoinEdge]bool{}}
+	tc := &tabCtx{st: st, rel: map[*plan.Node]*elem{}, op: map[*plan.Node]*elem{}, obj: map[*plan.Node]*elem{}, defs: map[string]*exprDef{}, seen: map[plan.JoinEdge]bool{}, names: map[*plan.Node]string{}, memo: map[string]memoCol{}}
 	var els []*elem
 	var walk func(*elem)
 	walk = func(e *elem) {
@@ -127,6 +140,7 @@ func newTabCtx(st *plan.Statement, qp *elem) *tabCtx {
 			}
 		}
 	}
+	tc.nameInstances()
 	return tc
 }
 
@@ -137,13 +151,105 @@ func (tc *tabCtx) reads(n *plan.Node) bool {
 	return tc.obj[n] != nil && !writeOps[n.LogicalOp]
 }
 
-// instanceName is the alias, or table#nodeId without alias.
+// instanceName is the name nameInstances gave n.
 func (tc *tabCtx) instanceName(n *plan.Node) string {
+	if name, ok := tc.names[n]; ok {
+		return name
+	}
 	o := tc.obj[n]
 	if a := o.str("Alias"); a != "" {
-		return unbracket(a)
+		return unbracket(a) + "#" + strconv.Itoa(n.ID)
 	}
 	return unbracket(o.str("Table")) + "#" + strconv.Itoa(n.ID)
+}
+
+// joinOps are the operators whose children are joined to one another.
+var joinOps = map[string]bool{"Hash": true, "Merge": true, "NestedLoops": true, "AdaptiveJoin": true}
+
+// separated reports whether a join sets a and b against each other: their
+// lowest common ancestor is a join and they sit under different children
+// of it. The second and third children of an adaptive join are the two
+// alternative inner sides, so they do not separate.
+func (tc *tabCtx) separated(a, b *plan.Node) bool {
+	under := map[*plan.Node]*plan.Node{} // ancestor of a -> its child toward a
+	for prev, x := a, a.Parent; x != nil; prev, x = x, x.Parent {
+		under[x] = prev
+	}
+	for prev, x := b, b.Parent; x != nil; prev, x = x, x.Parent {
+		ca, ok := under[x]
+		if !ok {
+			continue
+		}
+		op := tc.op[x]
+		if op == nil || !joinOps[op.name] {
+			return false
+		}
+		ia, ib := childIndex(x, ca), childIndex(x, prev)
+		if op.name == "AdaptiveJoin" && ia >= 1 && ib >= 1 {
+			return false
+		}
+		return ia != ib
+	}
+	return false
+}
+
+// nameInstances names the table instances. Two nodes read the same
+// instance when they read the same table under the same alias (or both
+// without alias) and no join sets them against each other (the scan and
+// the seek of an adaptive join). An instance is named by its alias when no
+// other instance has that alias in the statement; otherwise, and without
+// alias, by alias or table, "#", and the id of its first node. An alias
+// reused in a CTE or view body read twice, or by two tables, thus gives
+// distinct instances.
+func (tc *tabCtx) nameInstances() {
+	type class struct {
+		nodes []*plan.Node
+	}
+	groups := map[string][]*class{}
+	var order []string
+	for _, n := range tc.st.Nodes {
+		if !tc.reads(n) || n.Lookup {
+			continue
+		}
+		o := tc.obj[n]
+		key := "#" + lowerName(o.str("Table"))
+		if a := o.str("Alias"); a != "" {
+			key = "@" + lowerName(a)
+		}
+		if _, ok := groups[key]; !ok {
+			order = append(order, key)
+		}
+		var into *class
+		for _, c := range groups[key] {
+			first := c.nodes[0]
+			if strings.EqualFold(n.Object, first.Object) && !tc.separated(first, n) {
+				into = c
+				break
+			}
+		}
+		if into == nil {
+			into = &class{}
+			groups[key] = append(groups[key], into)
+		}
+		into.nodes = append(into.nodes, n)
+	}
+	for _, key := range order {
+		cs := groups[key]
+		for _, c := range cs {
+			o := tc.obj[c.nodes[0]]
+			name := unbracket(o.str("Alias"))
+			if name == "" || len(cs) > 1 {
+				base := name
+				if base == "" {
+					base = unbracket(o.str("Table"))
+				}
+				name = base + "#" + strconv.Itoa(c.nodes[0].ID)
+			}
+			for _, n := range c.nodes {
+				tc.names[n] = name
+			}
+		}
+	}
 }
 
 // matches reports whether a column reference names the table and alias n reads.
@@ -189,9 +295,6 @@ func (tc *tabCtx) instanceOf(c colRef, scope *plan.Node) (string, bool) {
 	if c.table == "" {
 		return "", false
 	}
-	if c.alias != "" {
-		return unbracket(c.alias), true
-	}
 	for _, area := range [][]*plan.Node{subtree(scope), tc.st.Nodes} {
 		var first *plan.Node
 		for _, n := range area {
@@ -208,6 +311,9 @@ func (tc *tabCtx) instanceOf(c colRef, scope *plan.Node) (string, bool) {
 		if first != nil {
 			return tc.instanceName(first), true
 		}
+	}
+	if c.alias != "" {
+		return unbracket(c.alias), true
 	}
 	return "", false
 }
@@ -272,11 +378,17 @@ func (tc *tabCtx) scalarColumn(so *elem, scope *plan.Node, depth int) (mapped, b
 
 // exprColumn maps a computed value to a table column through its definition.
 func (tc *tabCtx) exprColumn(name string, depth int) (mapped, bool) {
+	if r, ok := tc.memo[name]; ok {
+		return r.m, r.ok
+	}
 	d := tc.defs[name]
 	if d == nil || d.so == nil {
 		return mapped{}, false
 	}
-	return tc.scalarColumn(d.so, d.node, depth)
+	tc.memo[name] = memoCol{}
+	m, ok := tc.scalarColumn(d.so, d.node, depth)
+	tc.memo[name] = memoCol{m, ok}
+	return m, ok
 }
 
 // endpoint resolves one join key: a table column gives its instance and
@@ -531,12 +643,21 @@ func (tc *tabCtx) expressions() {
 			}
 			used = append(used, refs[1:]...)
 			have := map[string]bool{name: true}
+			selfRef := false
 			for _, r := range used {
 				c := readCol(r)
+				if c.table == "" && c.column == name {
+					selfRef = true
+				}
 				if c.table == "" && !strings.HasPrefix(c.column, "@") && !have[c.column] {
 					have[c.column] = true
 					e.References = append(e.References, c.column)
 				}
+			}
+			if selfRef {
+				// A pass-through (Expr1056 = [Expr1056]) carries a value
+				// defined below; it is not its definition.
+				continue
 			}
 			if tc.defs[name] == nil {
 				tc.defs[name] = &exprDef{node: n, refs: refs, so: so}

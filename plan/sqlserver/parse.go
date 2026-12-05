@@ -397,7 +397,9 @@ func (b *builder) operator(n *plan.Node, op *elem) {
 	}
 	for _, k := range op.kids {
 		switch k.name {
-		case "SeekPredicates":
+		case "SeekPredicates", "SeekPredicateNew":
+			// An index seek wraps its keys in SeekPredicates; an index spool
+			// writes SeekPredicateNew directly under Spool.
 			if raw := seekPredicates(k); raw != "" {
 				n.Predicates = append(n.Predicates, plan.Predicate{Kind: "seek", Raw: raw})
 			}

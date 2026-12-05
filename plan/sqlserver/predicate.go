@@ -227,6 +227,22 @@ func nameKey(parts []string) string {
 	return strings.Join(u, ".")
 }
 
+// reserved lists T-SQL keywords that keep their brackets when used as
+// names: without them [Or] would read as the operator and be broken onto a
+// line of its own, and [Order] would not be valid SQL.
+var reserved = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields(`ADD ALL ALTER AND ANY AS ASC BETWEEN BY CASE CHECK COLUMN
+		CONSTRAINT CREATE CROSS CURRENT DEFAULT DELETE DESC DISTINCT DROP ELSE END ESCAPE
+		EXCEPT EXISTS FOR FOREIGN FROM FULL GROUP HAVING IN INDEX INNER INSERT INTERSECT
+		INTO IS JOIN KEY LEFT LIKE NOT NULL OF ON OPTION OR ORDER OUTER OVER PERCENT PIVOT
+		PRIMARY PROCEDURE PUBLIC REFERENCES RIGHT SELECT SET SOME TABLE THEN TO TOP UNION
+		UNIQUE UPDATE USER VALUES VIEW WHEN WHERE WITH`) {
+		reserved[w] = true
+	}
+}
+
 // unbracket removes the brackets of a name that does not need them: a
 // regular identifier (letter, _, @ or # first; then letters, digits, _, @,
 // # or $).
@@ -235,7 +251,7 @@ func unbracket(s string) string {
 		return s
 	}
 	in := s[1 : len(s)-1]
-	if in == "" {
+	if in == "" || reserved[strings.ToUpper(in)] {
 		return s
 	}
 	for i, c := range in {
