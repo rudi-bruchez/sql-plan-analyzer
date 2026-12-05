@@ -1,0 +1,104 @@
+sql-plan-analyzer
+Copyright (c) 2026 Rudi Bruchez
+
+This project is licensed under the MIT License; see the LICENSE file.
+
+It includes or derives from the third-party works listed below. Each is
+used under the license named with it.
+
+
+Execution time logic of extract.py
+----------------------------------
+
+Parts of the plan reading, executions, cost, text output and analysis code
+follow the logic of extract.py 1.6.1, the script of the sqlserver-query-plans
+plugin by Erik Darling, reimplemented in Go; the cardinality guess bands in
+plan/analysis/thresholds.go are copied from its CE_GUESS_BANDS. Comments in
+plan/sqlserver (decode.go, parse.go, executions.go, cost.go), plan/analysis
+(rules.go, thresholds.go) and internal/textout (text.go) name the extract.py
+function or constant each part follows.
+
+  Author:     Erik Darling (https://erikdarling.com)
+  Source:     https://github.com/erikdarlingdata/claude-plugins
+  License:    MIT, as declared in the plugin's plugin.json ("license": "MIT")
+
+
+Operator icons
+--------------
+
+The operator icons under web/public/icons (embedded in the binary) are those
+of the Microsoft documentation, taken from the icon sprite of the
+rudi-bruchez/query-plan fork (css/qp_icons.png) and cut into one file per
+icon by scripts/split-icons.go. That fork's README.md, section "Icons",
+states: "The operator icons are those of the Microsoft documentation
+(MicrosoftDocs/sql-docs, Showplan logical and physical operators
+reference), (c) Microsoft, licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/); their light background was
+made transparent."
+
+  Author:     Microsoft
+  Source:     https://github.com/MicrosoftDocs/sql-docs, via
+              https://github.com/rudi-bruchez/query-plan
+  License:    CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+  Changes:    light background made transparent (in the fork); sprite cut
+              into one PNG per icon (in this project)
+
+
+Overlay icons
+-------------
+
+The three overlay icons (web/public/icons/overlay-batch.png,
+overlay-par.png and overlay-warn.png: batch mode, parallelism, warning)
+come from the same sprite. The fork's README.md, section "Icons", states:
+"The three overlays above come from the Fat Cow "Farm Fresh" web icons
+pack, http://www.fatcow.com/free-icons (tools/overlays.png)."
+
+  Author:     Fat Cow Web Hosting, "Farm Fresh" web icons
+  Source:     http://www.fatcow.com/free-icons
+  License:    the fork's README.md names the source but states no license
+              for these three icons
+
+
+Front-end dependencies
+----------------------
+
+The page served by the binary (internal/server/dist) bundles the following
+packages. In web/package.json every package is a development dependency
+(the front end is compiled at build time), so "npm ls --omit=dev --all"
+lists none; the list below is the set of packages whose code the production
+build contains, read from the build's source maps.
+
+  svelte 5.60.2
+    Copyright (c) 2016-2026 Svelte Contributors
+    License: MIT
+    Source: https://github.com/sveltejs/svelte
+
+  clsx 2.1.1 (a dependency of svelte)
+    Copyright (c) Luke Edwards
+    License: MIT
+    Source: https://github.com/lukeed/clsx
+
+
+MIT License text
+----------------
+
+The MIT License applies to this project, to the logic of extract.py, to
+svelte and to clsx, each with its own copyright line above:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

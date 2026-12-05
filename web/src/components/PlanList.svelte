@@ -4,6 +4,7 @@
   import { ms, planTypeWords } from '../lib/format';
   import { currentPlanId, openPlan, plans, removePlan, uploadFiles } from '../lib/stores';
   import type { PlanItem } from '../lib/types';
+  import About from './About.svelte';
 
   let input: HTMLInputElement | undefined = $state();
 
@@ -93,6 +94,7 @@
   <div class="open">
     <button type="button" onclick={() => input?.click()}>Open</button>
     <input bind:this={input} class="hidden" type="file" multiple onchange={picked} />
+    <About />
   </div>
 </nav>
 
