@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -183,6 +184,12 @@ func hashJoinPlan(t *testing.T, left, right string) *plan.Statement {
 	}
 	root := fmt.Sprintf(`<RelOp NodeId="0" PhysicalOp="Hash Match" LogicalOp="Inner Join" EstimateRows="10" EstimatedTotalSubtreeCost="2"><OutputList/><Hash><DefinedValues/><HashKeysBuild>%s</HashKeysBuild><HashKeysProbe>%s</HashKeysProbe>%s%s</Hash></RelOp>`,
 		key(left), key(right), scanXML(1, left, "t"), scanXML(2, right, "t"))
+	return readSynthetic(t, root)
+}
+
+// readSynthetic reads an estimated one-statement plan around a root RelOp.
+func readSynthetic(t *testing.T, root string) *plan.Statement {
+	t.Helper()
 	doc := `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.6" Build="16.0.4255.2"><BatchSequence><Batch><Statements><StmtSimple StatementId="1" StatementText="select 1" StatementType="SELECT"><QueryPlan DegreeOfParallelism="1">` +
 		root + `</QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
 	p, err := Read(strings.NewReader(doc), "synthetic")
@@ -190,6 +197,28 @@ func hashJoinPlan(t *testing.T, left, right string) *plan.Statement {
 		t.Fatal(err)
 	}
 	return p.Statements[0]
+}
+
+// colXML writes a ColumnReference to column id of [d].[dbo].[table] AS [alias].
+func colXML(table, alias string) string {
+	return fmt.Sprintf(`<ColumnReference Database="[d]" Schema="[dbo]" Table="[%s]" Alias="[%s]" Column="id"/>`, table, alias)
+}
+
+// checkEdgeEnds fails when an edge end is not one of the instances.
+func checkEdgeEnds(t *testing.T, what string, st *plan.Statement) {
+	t.Helper()
+	names := map[string]bool{}
+	for _, in := range st.Tabs.JoinInstances {
+		names[in.Name] = true
+	}
+	for _, e := range st.Tabs.Joins {
+		for _, end := range []string{e.LeftInstance, e.RightInstance} {
+			// A computed value shown as itself is an end without instance.
+			if !names[end] && !strings.HasPrefix(end, "Expr") && !strings.HasPrefix(end, "Union") {
+				t.Errorf("%s: edge %+v ends at %q, which is no instance of %+v", what, e, end, st.Tabs.JoinInstances)
+			}
+		}
+	}
 }
 
 func TestJoinDiagramAliasReuse(t *testing.T) {
@@ -253,4 +282,32 @@ func TestSpoolSeekPredicate(t *testing.T) {
 		}
 	}
 	t.Errorf("node 6 predicates = %+v, want a seek", n.Predicates)
+}
+
+func TestJoinDiagramLoopPredicate(t *testing.T) {
+	// Nested loops without outer references, the join condition in its own
+	// Predicate, both sides A AS t (a CTE read twice).
+	pred := fmt.Sprintf(`<Predicate><ScalarOperator ScalarString="[d].[dbo].[A].[id] as [t].[id]=[d].[dbo].[A].[id] as [t].[id]"><Compare CompareOp="EQ"><ScalarOperator><Identifier>%s</Identifier></ScalarOperator><ScalarOperator><Identifier>%s</Identifier></ScalarOperator></Compare></ScalarOperator></Predicate>`,
+		colXML("A", "t"), colXML("A", "t"))
+	root := fmt.Sprintf(`<RelOp NodeId="0" PhysicalOp="Nested Loops" LogicalOp="Inner Join" EstimateRows="10" EstimatedTotalSubtreeCost="2"><OutputList/><NestedLoops Optimized="0">%s%s%s</NestedLoops></RelOp>`,
+		pred, scanXML(1, "A", "t"), scanXML(2, "A", "t"))
+	st := readSynthetic(t, root)
+	want := plan.JoinEdge{LeftInstance: "t#1", RightInstance: "t#2", LeftColumn: "id", RightColumn: "id", JoinKind: "Inner Join", NodeID: 0}
+	if len(st.Tabs.Joins) != 1 || st.Tabs.Joins[0] != want {
+		t.Errorf("joins %+v, want [%+v]", st.Tabs.Joins, want)
+	}
+}
+
+func TestJoinDiagramEdgesNameInstances(t *testing.T) {
+	// Hash join of A AS t and B AS t whose probe key names C AS t, a table
+	// no node reads: the alias t has instances t#1 and t#2 only, so the key
+	// cannot end at a bare "t".
+	root := fmt.Sprintf(`<RelOp NodeId="0" PhysicalOp="Hash Match" LogicalOp="Inner Join" EstimateRows="10" EstimatedTotalSubtreeCost="2"><OutputList/><Hash><DefinedValues/><HashKeysBuild>%s</HashKeysBuild><HashKeysProbe>%s</HashKeysProbe>%s%s</Hash></RelOp>`,
+		colXML("A", "t"), colXML("C", "t"), scanXML(1, "A", "t"), scanXML(2, "B", "t"))
+	checkEdgeEnds(t, "synthetic", readSynthetic(t, root))
+	for _, f := range testcorpus.Files(t) {
+		for _, st := range readFile(t, f).Statements {
+			checkEdgeEnds(t, filepath.Base(f), st)
+		}
+	}
 }

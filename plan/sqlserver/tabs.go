@@ -312,8 +312,24 @@ func (tc *tabCtx) instanceOf(c colRef, scope *plan.Node) (string, bool) {
 			return tc.instanceName(first), true
 		}
 	}
+	// No reader of this table under this alias: the instance of the alias
+	// when it has exactly one, otherwise none (the edge is dropped rather
+	// than pointing at a name no instance has).
 	if c.alias != "" {
-		return unbracket(c.alias), true
+		name := ""
+		for _, n := range tc.st.Nodes {
+			o := tc.obj[n]
+			if o == nil || !tc.reads(n) || n.Lookup || lowerName(o.str("Alias")) != lowerName(c.alias) {
+				continue
+			}
+			if name != "" && tc.instanceName(n) != name {
+				return "", false
+			}
+			name = tc.instanceName(n)
+		}
+		if name != "" {
+			return name, true
+		}
 	}
 	return "", false
 }
@@ -550,11 +566,19 @@ func (tc *tabCtx) nestedLoops(n *plan.Node, op *elem, outer, inner *plan.Node) {
 			}
 		}
 	}
+	// The join's own predicate: each operand is looked for on one side,
+	// the first on the outer side and the second on the inner side, then
+	// the other way round. Searching both in the join's whole subtree
+	// would give one reader for both operands when the two sides read the
+	// same table under the same alias.
 	for _, cmp := range compares(op.child("Predicate")) {
-		li, lc, ok1 := tc.scalarEndpoint(cmp[0], n)
-		ri, rc, ok2 := tc.scalarEndpoint(cmp[1], n)
-		if ok1 && ok2 {
-			tc.addEdge(n, li, lc, ri, rc)
+		for _, pair := range [][2]*elem{{cmp[0], cmp[1]}, {cmp[1], cmp[0]}} {
+			li, lc, ok1 := tc.scalarEndpoint(pair[0], outer)
+			ri, rc, ok2 := tc.scalarEndpoint(pair[1], inner)
+			if ok1 && ok2 && li != ri {
+				tc.addEdge(n, li, lc, ri, rc)
+				break
+			}
 		}
 	}
 }
