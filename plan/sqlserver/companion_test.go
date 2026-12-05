@@ -174,9 +174,10 @@ func TestCompanionPrefersWholeStatement(t *testing.T) {
 }
 
 func TestCompanionNotExtendedPastText(t *testing.T) {
+	// A complete text that the companion continues is another statement.
 	s, got := matchOne("SELECT a FROM t", "SELECT a FROM t WHERE x = 1;")
-	if s == "matched" && got != "SELECT a FROM t" {
-		t.Errorf("matched to %q, a longer statement", got)
+	if s != "not found" || got != "SELECT a FROM t" {
+		t.Errorf("got %s %q, want not found with the plan's text", s, got)
 	}
 }
 

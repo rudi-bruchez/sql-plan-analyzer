@@ -53,16 +53,14 @@ func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult {
 		if needle == "" {
 			continue
 		}
-		// A complete text is matched to a whole statement when the
-		// companion has one; only then to the first occurrence, as a prefix.
+		// A complete text matches only a whole statement of the companion:
+		// an occurrence that continues past it is another statement. A
+		// truncated text matches its first occurrence, as a prefix.
 		start := -1
 		if !st.TextTruncated {
 			start = wholeOccurrence(c, sqlText, needle, cursor)
-		}
-		if start < 0 {
-			if k := strings.Index(c.text[cursor:], needle); k >= 0 {
-				start = cursor + k
-			}
+		} else if k := strings.Index(c.text[cursor:], needle); k >= 0 {
+			start = cursor + k
 		}
 		if start < 0 {
 			res = append(res, CompanionResult{st.Index, CompanionNotFound})
@@ -135,7 +133,9 @@ var statementKeywords = map[string]bool{
 
 // statementStart reports whether normalized position e starts a statement:
 // something (whitespace or a comment) separates it from what precedes, and
-// the source word there is a statement keyword.
+// the source word there is a statement keyword. It is a heuristic for
+// batches without ';', and it only decides where a whole occurrence of a
+// complete text ends; it never extends a match.
 func statementStart(c normalized, src string, e int) bool {
 	if c.lit[e] || c.end[e-1] >= c.pos[e] {
 		return false
