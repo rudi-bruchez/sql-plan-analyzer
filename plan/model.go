@@ -217,9 +217,11 @@ type Node struct {
 	// SSMS writes them (columnRef).
 	OutputList []string `json:"outputList"`
 	// OutputSources gives, for each OutputList column, the id of the
-	// operator below that produces it: the deepest descendant whose own
-	// OutputList holds the same column (the first in pre-order on a tie),
-	// -1 when no descendant outputs it (the node reads or defines it).
+	// operator it comes from. The column is followed down through the
+	// single child that outputs it, and the walk stops at an operator whose
+	// DefinedValues define it, which is the source. When no child outputs
+	// the column, or more than one does, the source is the last operator on
+	// the path. The value is -1 when that operator is the node itself.
 	OutputSources []int `json:"outputSources"`
 	// ImplicitConversion: a predicate or a defined value of the node holds
 	// CONVERT_IMPLICIT (spec 9.5 highlights it).
