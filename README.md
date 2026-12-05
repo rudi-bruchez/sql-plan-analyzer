@@ -10,7 +10,7 @@ What it shows:
 
 - self elapsed and self CPU per operator, computed from the per-thread counters, with parallel zones, exchanges and batch mode handled (see `docs/SPEC.md`, section 8.1);
 - the plan diagram, which you can pan, zoom, search and color by a chosen metric;
-- the properties of the selected operator, and tabs for top operations, the plan tree, columns, joins, expressions, parameters, table I/O, analysis findings, missing indexes, the text output and the XML;
+- the properties of the selected operator, and tabs for top operations, the plan tree, columns, joins, expressions, parameters, table I/O, analysis findings, missing indexes, the query text and the XML;
 - analysis rules (estimate errors, plan warnings such as spills, skewed threads, nested loops whose inner side runs many times, memory grants and more), with their thresholds and the reason for each in `plan/analysis/thresholds.go`.
 
 An estimated cost is never presented as a measurement: every measured value is labeled as measured, every estimate as estimated.
@@ -86,8 +86,7 @@ The server listens on `127.0.0.1` only. Every API route needs the token of the p
 
 ## Using the packages from Go
 
-The packages `plan`, `plan/sqlserver` and `plan/analysis` are public and depend only on the standard library. `sqlserver.Read` reads a showplan document into the engine-neutral model of `plan`, and `analysis.Run` returns the findings of a statement. No API stability is promised before the `v1.0.0` tag.
-
+The packages `plan`, `plan/sqlserver` and `plan/analysis` are public and depend only on the standard library. `sqlserver.Read` reads a showplan document into the engine-neutral model of `plan`, and `analysis.Run` returns the findings of a statement.
 ## Building
 
 ```

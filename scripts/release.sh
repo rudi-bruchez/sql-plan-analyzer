@@ -41,5 +41,11 @@ for t in "${targets[@]}"; do
 		-o "$out/$bin" ./cmd/sql-plan-analyzer
 done
 
-(cd "$out" && sha256sum sql-plan-analyzer_* >SHA256SUMS)
+# sha256sum on Linux; macOS has shasum instead, with the same output format.
+if command -v sha256sum >/dev/null 2>&1; then
+	sum=(sha256sum)
+else
+	sum=(shasum -a 256)
+fi
+(cd "$out" && "${sum[@]}" sql-plan-analyzer_* >SHA256SUMS)
 echo "checksums written to $out/SHA256SUMS"
