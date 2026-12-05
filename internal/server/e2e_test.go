@@ -194,7 +194,16 @@ type e2eResult struct {
 		ColumnsAdded    []string `json:"columnsAdded"`
 		ColumnsRemoved  []string `json:"columnsRemoved"`
 	} `json:"sync"`
+	Fields struct {
+		Header       string   `json:"header"`
+		Predicates   []string `json:"predicates"`
+		TopOpsObject string   `json:"topOpsObject"`
+		Aliases      []string `json:"aliases"`
+		Tables       []string `json:"tables"`
+	} `json:"fields"`
 	TextWindow struct {
+		Loaded        bool        `json:"loaded"`
+		Text          string      `json:"text"`
 		CSP           []string    `json:"csp"`
 		ScriptsAtLoad int         `json:"scriptsAtLoad"`
 		Injected      e2eInjected `json:"injected"`
@@ -306,6 +315,30 @@ func TestE2E(t *testing.T) {
 		if !strings.Contains(got.Text, s) {
 			t.Errorf("the page never showed %q as text", s)
 		}
+	}
+
+	// Each hostile string where its field shows it, exactly: the text
+	// search above passes on the statement text alone, which contains all
+	// three, so a field that escapes twice or drops its string would hide
+	// behind it.
+	f := got.Fields
+	if f.Header != hostileText {
+		t.Errorf("statement header shows %q, want %q", f.Header, hostileText)
+	}
+	if want := "[StackOverflow].[dbo].[" + hostileScript + "].[PK_People_id] AS [" + hostileJS + "]"; f.TopOpsObject != want {
+		t.Errorf("Top Operations object cell of node 0 shows %q, want %q", f.TopOpsObject, want)
+	}
+	if want := "[" + hostileJS + "].lastname=N'" + hostileImg + "'"; !slices.Contains(f.Predicates, want) {
+		t.Errorf("the predicates in Properties are %q, want one to be %q", f.Predicates, want)
+	}
+	if len(f.Aliases) != 4 || slices.ContainsFunc(f.Aliases, func(a string) bool { return a != "["+hostileJS+"]" }) {
+		t.Errorf("the Alias cells of Columns are %q, want 4 times %q", f.Aliases, "["+hostileJS+"]")
+	}
+	if want := "[StackOverflow].[dbo].[" + hostileScript + "]"; len(f.Tables) != 4 || slices.ContainsFunc(f.Tables, func(s string) bool { return s != want }) {
+		t.Errorf("the Table cells of Columns are %q, want 4 times %q", f.Tables, want)
+	}
+	if !got.TextWindow.Loaded || !strings.Contains(got.TextWindow.Text, hostileText) {
+		t.Errorf("the text window loaded=%v and does not show the statement text %q", got.TextWindow.Loaded, hostileText)
 	}
 
 	s := got.Sync

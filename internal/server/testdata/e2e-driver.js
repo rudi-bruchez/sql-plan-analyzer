@@ -107,11 +107,17 @@ const injected = `(() => ({
 // in the page, for the same reason: a grid that renders a string as markup
 // leaves its elements only while its tab is open.
 let seen = "";
-const worst = {};
+// worst is reset for each plan, so that a failure names the plan that
+// caused it; total covers the whole run.
+let worst = {};
+const total = {};
 const look = async () => {
   seen += "\n" + await ev("document.body.textContent");
   const now = await json(injected);
-  for (const [k, v] of Object.entries(now)) worst[k] = Math.max(worst[k] ?? 0, v);
+  for (const [k, v] of Object.entries(now)) {
+    worst[k] = Math.max(worst[k] ?? 0, v);
+    total[k] = Math.max(total[k] ?? 0, v);
+  }
 };
 
 const clickAll = (selector) => ev(`(() => {
@@ -131,12 +137,41 @@ const openTab = async (label) => {
   return ok;
 };
 
+// The text of each place the hostile plan's strings are shown, read where
+// they are, so that one field showing a string wrongly cannot hide behind
+// another that shows it right.
+const cellsOf = (label) => json(`(() => {
+  const ths = [...document.querySelectorAll("section.tabs thead tr:first-child th")];
+  const i = ths.findIndex((th) => th.textContent.replace(/[▲▼]/g, "").trim() === ${JSON.stringify(label)});
+  if (i < 0) return null;
+  return [...document.querySelectorAll("section.tabs tbody tr")].map((tr) => tr.children[i]?.textContent.trim() ?? "");
+})()`);
+const hostileFields = async () => {
+  const f = {};
+  await ev(`document.querySelector('g.node[data-node="0"]').dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
+  await sleep(200);
+  f.header = await ev(`document.querySelector(".statement-header .first")?.textContent.trim() ?? ""`);
+  f.predicates = await json(`[...document.querySelectorAll("section.properties code.sql")].map((c) => c.textContent.trim())`);
+  await openTab("Top Ops");
+  f.topOpsObject = await json(`(() => {
+    const ths = [...document.querySelectorAll("section.tabs thead tr:first-child th")];
+    const i = ths.findIndex((th) => th.textContent.replace(/[▲▼]/g, "").trim() === "Object and index");
+    const tr = document.querySelector('section.tabs tbody tr[data-node="0"]');
+    return i < 0 || !tr ? null : tr.children[i].textContent.trim();
+  })()`);
+  await openTab("Columns");
+  f.aliases = await cellsOf("Alias");
+  f.tables = await cellsOf("Table");
+  return f;
+};
+
 await send("Page.navigate", { url: pageURL });
 out.listed = await until("document.querySelectorAll('nav.plans li').length === 2");
 out.scriptsAtLoad = await ev("document.querySelectorAll('script').length");
 
 for (const name of ["hostile.sqlplan", "row_par16.sqlplan"]) {
   const p = { tabs: [], nodes: 0, links: 0 };
+  worst = {};
   out.plans[name] = p;
   p.opened = await ev(`(() => {
     const b = [...document.querySelectorAll("nav.plans .entry")].find((x) => x.querySelector(".name").textContent.trim() === ${JSON.stringify(name)});
@@ -188,6 +223,7 @@ for (const name of ["hostile.sqlplan", "row_par16.sqlplan"]) {
     await sleep(200);
     await look();
   }
+  if (name === "hostile.sqlplan") out.fields = await hostileFields();
   p.injected = { ...worst };
 }
 
@@ -257,19 +293,27 @@ for (const name of ["hostile.sqlplan", "row_par16.sqlplan"]) {
 
 out.csp = await json("globalThis.__csp");
 await look();
-out.injectedMain = { ...worst };
+out.injectedMain = { ...total };
 
 // The query text window of the hostile plan, a page of its own.
 await send("Page.navigate", { url: textURL });
-await until("document.body && document.body.textContent.includes('SELECT')");
+const textLoaded = await until("document.body && document.body.textContent.includes('SELECT')");
 await sleep(500);
+const textShown = await ev("document.body.textContent");
 const textScripts = await ev("document.querySelectorAll('script').length");
-for (const k of Object.keys(worst)) delete worst[k];
+worst = {};
 await look();
-await clickAll("button");
+// Only buttons known to change nothing: the copy button and the statement
+// links. Download is left alone, and a button added later is not clicked
+// until it is added here.
+await ev(`(() => {
+  for (const b of document.querySelectorAll("button")) {
+    if (b.textContent.trim() === "Copy" || b.classList.contains("link")) b.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  }
+})()`);
 await sleep(300);
 await look();
-out.textWindow = { csp: await json("globalThis.__csp"), scriptsAtLoad: textScripts, injected: { ...worst } };
+out.textWindow = { loaded: textLoaded, text: textShown, csp: await json("globalThis.__csp"), scriptsAtLoad: textScripts, injected: { ...worst } };
 
 out.text = seen;
 console.log(JSON.stringify(out));
