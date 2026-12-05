@@ -1,0 +1,277 @@
+package sqlserver
+
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
+)
+
+// Companion statuses.
+const (
+	CompanionMatched           = "matched"
+	CompanionNotFound          = "not found"
+	CompanionAutoParameterized = "auto-parameterized"
+)
+
+// CompanionResult tells what happened to one statement when a companion
+// .sql file was applied. Statements with no text, and the operations of a
+// cursor, have no result.
+type CompanionResult struct {
+	StatementIndex int
+	Status         string
+}
+
+// ApplyCompanion matches the statements of p to the text of a companion .sql
+// file (spec 9.8) and replaces the text of each matched statement with the
+// companion's. Statements are searched in order, each search starting after
+// the previous match, on normalized texts. An auto-parameterized statement
+// is not searched: SQL Server rewrote its text. A statement not found keeps
+// the plan's text and the next search still starts after the last match.
+func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult {
+	p.CompanionText = sqlText
+	c := normalize(sqlText)
+	type hit struct {
+		st         *plan.Statement
+		start, end int // in c.text
+	}
+	var hits []hit
+	var res []CompanionResult
+	cursor := 0
+	for _, st := range p.Statements {
+		if st.Text == "" || st.Kind == "CursorOperation" {
+			continue
+		}
+		if st.AutoParameterized {
+			res = append(res, CompanionResult{st.Index, CompanionAutoParameterized})
+			continue
+		}
+		needle := normalizeSQL(st.Text)
+		if needle == "" {
+			continue
+		}
+		k := strings.Index(c.text[cursor:], needle)
+		if k < 0 {
+			res = append(res, CompanionResult{st.Index, CompanionNotFound})
+			continue
+		}
+		h := hit{st, cursor + k, cursor + k + len(needle)}
+		hits = append(hits, h)
+		cursor = h.end
+		res = append(res, CompanionResult{st.Index, CompanionMatched})
+	}
+	// A match ends at the end of its statement in the companion: the next
+	// separator (a ; or a GO line), or the start of the next match. The plan
+	// text may be truncated, so the end is searched after the match.
+	for i, h := range hits {
+		limit := len(c.text)
+		if i+1 < len(hits) {
+			limit = hits[i+1].start
+		}
+		stop := limit
+		for q := h.end; q < limit; q++ {
+			if c.sep[q] {
+				stop = q
+				break
+			}
+		}
+		h.st.Text = sqlText[c.pos[h.start]:c.end[stop-1]]
+		h.st.TextSource = "companion"
+	}
+	return res
+}
+
+// normalizeSQL returns the form in which a statement is searched: comments
+// removed (an open one to the end), whitespace removed, brackets around
+// plain names removed, case folded, all outside string literals and quoted
+// identifiers; then the separators around the statement and a leading
+// parameter list, as Query Store writes it, removed.
+func normalizeSQL(s string) string {
+	n := normalize(s)
+	t := n.text
+	lit := n.lit
+	t, lit = trimSeparators(t, lit)
+	if strings.HasPrefix(t, "(@") {
+		depth := 0
+		for i := 0; i < len(t); i++ {
+			if lit[i] {
+				continue
+			}
+			if t[i] == '(' {
+				depth++
+			} else if t[i] == ')' {
+				depth--
+				if depth == 0 {
+					t, lit = trimSeparators(t[i+1:], lit[i+1:])
+					break
+				}
+			}
+		}
+	}
+	return t
+}
+
+// trimSeparators removes leading and trailing semicolons.
+func trimSeparators(t string, lit []bool) (string, []bool) {
+	for len(t) > 0 && t[0] == ';' && !lit[0] {
+		t, lit = t[1:], lit[1:]
+	}
+	for len(t) > 0 && t[len(t)-1] == ';' && !lit[len(t)-1] {
+		t, lit = t[:len(t)-1], lit[:len(lit)-1]
+	}
+	return t, lit
+}
+
+// normalized is a normalized text with, for each of its bytes, the range of
+// the source it comes from, whether it is inside a literal or a quoted
+// identifier, and whether it is a statement separator.
+type normalized struct {
+	text     string
+	pos, end []int
+	lit, sep []bool
+}
+
+type normBuilder struct {
+	b        strings.Builder
+	pos, end []int
+	lit, sep []bool
+}
+
+func (nb *normBuilder) add(s string, from, to int, lit, sep bool) {
+	nb.b.WriteString(s)
+	for range len(s) {
+		nb.pos = append(nb.pos, from)
+		nb.end = append(nb.end, to)
+		nb.lit = append(nb.lit, lit)
+		nb.sep = append(nb.sep, sep)
+	}
+}
+
+// verbatim adds s[from:to] unchanged, as a literal, byte for byte.
+func (nb *normBuilder) verbatim(s string, from, to int) {
+	for k := from; k < to; k++ {
+		nb.add(s[k:k+1], k, k+1, true, false)
+	}
+}
+
+func normalize(s string) normalized {
+	var nb normBuilder
+	i := 0
+	for i < len(s) {
+		if (i == 0 || s[i-1] == '\n') && goLine(s[i:]) {
+			j := strings.IndexByte(s[i:], '\n')
+			if j < 0 {
+				j = len(s) - i
+			}
+			nb.add(";", i, i+j, false, true)
+			i += j
+			continue
+		}
+		ch := s[i]
+		switch {
+		case ch == '-' && strings.HasPrefix(s[i:], "--"):
+			j := strings.IndexByte(s[i:], '\n')
+			if j < 0 {
+				return nb.done()
+			}
+			i += j
+		case ch == '/' && strings.HasPrefix(s[i:], "/*"):
+			// Block comments nest in T-SQL.
+			depth := 0
+			for i < len(s) {
+				if strings.HasPrefix(s[i:], "/*") {
+					depth++
+					i += 2
+				} else if strings.HasPrefix(s[i:], "*/") {
+					depth--
+					i += 2
+					if depth == 0 {
+						break
+					}
+				} else {
+					i++
+				}
+			}
+		case ch == '\'' || ch == '"':
+			j := closeQuote(s, i, ch)
+			nb.verbatim(s, i, j)
+			i = j
+		case ch == '[':
+			j := closeQuote(s, i, ']')
+			if s[j-1] == ']' && j-i >= 3 && plainName(s[i+1:j-1]) {
+				nb.add(strings.ToLower(s[i+1:j-1]), i, j, false, false)
+			} else {
+				nb.verbatim(s, i, j)
+			}
+			i = j
+		case ch == ';':
+			nb.add(";", i, i+1, false, true)
+			i++
+		default:
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if !unicode.IsSpace(r) {
+				nb.add(string(unicode.ToLower(r)), i, i+size, false, false)
+			}
+			i += size
+		}
+	}
+	return nb.done()
+}
+
+func (nb *normBuilder) done() normalized {
+	return normalized{nb.b.String(), nb.pos, nb.end, nb.lit, nb.sep}
+}
+
+// closeQuote returns the offset just after the quote that closes the one
+// opened at s[i] (a doubled closing quote is an escape), or len(s) when the
+// text ends first.
+func closeQuote(s string, i int, closer byte) int {
+	for j := i + 1; j < len(s); j++ {
+		if s[j] == closer {
+			if j+1 < len(s) && s[j+1] == closer {
+				j++
+				continue
+			}
+			return j + 1
+		}
+	}
+	return len(s)
+}
+
+// plainName reports whether a bracketed name needs no brackets.
+func plainName(s string) bool {
+	for k, r := range s {
+		ok := unicode.IsLetter(r) || r == '_' || r == '#' || r == '@'
+		if k > 0 {
+			ok = ok || unicode.IsDigit(r) || r == '$'
+		}
+		if !ok {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// goLine reports whether the line starting s is a batch separator: GO,
+// optionally followed by a count and a comment.
+func goLine(s string) bool {
+	if j := strings.IndexByte(s, '\n'); j >= 0 {
+		s = s[:j]
+	}
+	if k := strings.Index(s, "--"); k >= 0 {
+		s = s[:k]
+	}
+	f := strings.Fields(s)
+	if len(f) == 0 || len(f) > 2 || !strings.EqualFold(f[0], "go") {
+		return false
+	}
+	if len(f) == 2 {
+		for _, r := range f[1] {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
