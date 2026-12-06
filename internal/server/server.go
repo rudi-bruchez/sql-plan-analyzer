@@ -644,7 +644,9 @@ func (s *Server) getRaw(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such plan", http.StatusNotFound)
 		return
 	}
-	if e.Raw == nil {
+	// Without a plan (not loaded, or failed: a folder entry then holds no
+	// bytes, an upload keeps them for its reload) nothing is served.
+	if e.Plan == nil {
 		http.Error(w, "plan not loaded", http.StatusConflict)
 		return
 	}

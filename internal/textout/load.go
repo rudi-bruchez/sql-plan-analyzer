@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -120,56 +122,204 @@ func Load(path string) (*plan.Plan, error) {
 }
 
 // LoadEngine is Load with an engine that overrides detection ("" detects).
+// The plan file is named by the user, so it is opened by path and a link is
+// followed; its companion is looked up through a root opened on the plan's
+// directory, so a companion that is a link is not read.
 func LoadEngine(path string, engine plan.Engine) (*plan.Plan, error) {
-	data, err := readLimited(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
+	data, err := ReadLimited(f, sqlserver.MaxPlanBytes)
+	f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	var companion []byte
-	if ext := filepath.Ext(path); !strings.EqualFold(ext, ".sql") {
-		cp := strings.TrimSuffix(path, ext) + ".sql"
-		if st, err := os.Stat(cp); err == nil && st.Mode().IsRegular() {
-			companion, err = readCompanion(cp)
-			if err != nil {
-				return nil, err
-			}
+	if root, err := os.OpenRoot(filepath.Dir(path)); err == nil {
+		companion, err = CompanionIn(root, filepath.Base(path), path)
+		root.Close()
+		if err != nil {
+			return nil, err
 		}
 	}
 	return LoadBytes(path, data, companion, engine)
 }
 
-// readCompanion reads at most MaxCompanionBytes+1 bytes of a companion
-// file, and refuses a larger one with sqlserver.ErrCompanionLimit.
-func readCompanion(path string) ([]byte, error) {
-	f, err := os.Open(path)
+// LoadFolderEntry loads the plan file name of a folder through root, the
+// folder opened once: a file that is a link, or that was swapped for one
+// after the listing, is refused, and the folder renamed and replaced by a
+// link does not redirect the read. source is the path the output names.
+func LoadFolderEntry(root *os.Root, name, source string, engine plan.Engine) (*plan.Plan, error) {
+	f, err := OpenIn(root, name)
+	if err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			return nil, &fs.PathError{Op: pe.Op, Path: source, Err: pe.Err}
+		}
+		return nil, fmt.Errorf("%s: %w", source, err)
+	}
+	data, err := ReadLimited(f, sqlserver.MaxPlanBytes)
+	f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", source, err)
+	}
+	companion, err := CompanionIn(root, name, source)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, sqlserver.MaxCompanionBytes+1))
+	return LoadBytes(source, data, companion, engine)
+}
+
+// MaxFolderEntries caps the directory entries read from one folder, files
+// of any kind together: a listing is read in chunks and refused past it,
+// so that a folder of millions of names cannot fill memory before a single
+// plan is read. The corpus folders hold at most a few hundred entries. It
+// is a variable so tests can lower it.
+var MaxFolderEntries = 100_000
+
+// ReadDirIn lists the folder opened as root, in chunks of 1,024 entries,
+// and returns its entries sorted by name (spec 11.3). Past MaxFolderEntries
+// it stops with an error and returns no entry.
+func ReadDirIn(root *os.Root) ([]fs.DirEntry, error) {
+	d, err := root.Open(".")
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
-	if len(data) > sqlserver.MaxCompanionBytes {
-		return nil, fmt.Errorf("%s: %w", path, sqlserver.ErrCompanionLimit)
+	defer d.Close()
+	var all []fs.DirEntry
+	for {
+		chunk, err := d.ReadDir(1024)
+		all = append(all, chunk...)
+		if len(all) > MaxFolderEntries {
+			return nil, fmt.Errorf("folder holds more than %d entries, refused", MaxFolderEntries)
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].Name() < all[j].Name() })
+	return all, nil
+}
+
+// errNotRegular is the refusal of OpenIn for anything but a regular file.
+var errNotRegular = errors.New("not a regular file")
+
+// lstatIn is root.Lstat. It is a variable so that tests can simulate a
+// file swapped between the check and the open.
+var lstatIn = func(root *os.Root, name string) (os.FileInfo, error) {
+	return root.Lstat(name)
+}
+
+// OpenIn opens the regular file name of the folder opened as root, for
+// reading. A link, a FIFO or a device is refused: the name is checked with
+// Lstat, opened without blocking (openFlags), and the file opened must be
+// the one checked, so a swap between the two is refused too.
+func OpenIn(root *os.Root, name string) (*os.File, error) {
+	li, err := lstatIn(root, name)
+	if err != nil {
+		return nil, err
+	}
+	if !li.Mode().IsRegular() {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: errNotRegular}
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|openFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(li, st) {
+		f.Close()
+		return nil, &fs.PathError{Op: "open", Path: name, Err: errNotRegular}
+	}
+	return f, nil
+}
+
+// CompanionIn reads the companion of the plan file name of the folder
+// opened as root: the file of the same base name with the extension .sql
+// (spec 9.8). A companion that is absent, or present but not a regular file
+// (a link, a FIFO), gives nil and no error, as when there is none; so does
+// one swapped between its check and its open. source is the plan's path,
+// for the messages. A companion over MaxCompanionBytes is refused with
+// sqlserver.ErrCompanionLimit.
+func CompanionIn(root *os.Root, name, source string) ([]byte, error) {
+	ext := filepath.Ext(name)
+	if strings.EqualFold(ext, ".sql") {
+		return nil, nil
+	}
+	cname := strings.TrimSuffix(name, ext) + ".sql"
+	st, err := root.Lstat(cname)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, nil
+	}
+	f, err := OpenIn(root, cname)
+	if err != nil {
+		return nil, nil
+	}
+	defer f.Close()
+	data, err := ReadLimited(f, sqlserver.MaxCompanionBytes)
+	cp := strings.TrimSuffix(source, filepath.Ext(source)) + ".sql"
+	var tl *tooLarge
+	if errors.As(err, &tl) {
+		return nil, fmt.Errorf("%s: %w", cp, sqlserver.ErrCompanionLimit)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", cp, err)
 	}
 	return data, nil
 }
 
-// readLimited reads at most MaxPlanBytes+1 bytes of a file, so that an
-// oversized file is refused by the reader rather than held in memory whole.
-func readLimited(path string) ([]byte, error) {
-	f, err := os.Open(path)
+// tooLarge is the refusal of ReadLimited for a file over its limit.
+type tooLarge struct{ limit int64 }
+
+func (e *tooLarge) Error() string {
+	return fmt.Sprintf("file over the %s limit, refused", memguard.FormatSize(uint64(e.limit)))
+}
+
+func (e *tooLarge) Unwrap() error { return sqlserver.ErrLimit }
+
+// ReadLimited reads f, refusing more than limit bytes (sqlserver.MaxPlanBytes
+// for a plan, sqlserver.MaxCompanionBytes for a companion). A regular file
+// whose size is known is read into one buffer of that size, refused before
+// any allocation when the size is over the limit: io.ReadAll's doubling
+// would hold about 2.4 times the file at its peak. A file that shrank keeps
+// the bytes read; one that grew while being read is refused. Anything else
+// (a pipe, /dev/stdin, a process substitution, whose size is 0) is read
+// through a reader limited to limit+1 bytes.
+func ReadLimited(f *os.File, limit int64) ([]byte, error) {
+	if st, err := f.Stat(); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+		size := st.Size()
+		if size > limit {
+			return nil, &tooLarge{limit}
+		}
+		buf := make([]byte, size) // at most limit, checked above
+		n, err := io.ReadFull(f, buf)
+		switch err {
+		case nil:
+		case io.EOF, io.ErrUnexpectedEOF:
+			return buf[:n], nil
+		default:
+			return nil, err
+		}
+		var one [1]byte
+		m, err := f.Read(one[:])
+		if m > 0 {
+			return nil, errors.New("file grew while being read, refused")
+		}
+		if err != nil && err != io.EOF {
+			return nil, err
+		}
+		return buf, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, sqlserver.MaxPlanBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if len(data) > sqlserver.MaxPlanBytes {
-		return nil, fmt.Errorf("%s: file over the 64 MiB limit, refused", path)
+	if int64(len(data)) > limit {
+		return nil, &tooLarge{limit}
 	}
 	return data, nil
 }

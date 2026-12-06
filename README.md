@@ -55,7 +55,7 @@ sql-plan-analyzer query.sqlplan
 sql-plan-analyzer -watch ~/audit/plans
 ```
 
-The server prints its URL, which holds a random token, and opens it. You can add plans later by dropping files on the page or with the Open button. A `.sql` file with the same name as a plan, dropped or found next to it, supplies the full query text when SQL Server truncated it. A folder is read one level deep; files ending in `.sqlplan`, `.sqplan`, `.xml` and `.json` are read, and a file named on the command line is read whatever its extension. With `-watch`, a folder is polled every two seconds, and a new or rewritten plan appears in the list.
+The server prints its URL, which holds a random token, and opens it. You can add plans later by dropping files on the page or with the Open button. A `.sql` file with the same name as a plan, dropped or found next to it, supplies the full query text when SQL Server truncated it. A folder is read one level deep; files ending in `.sqlplan`, `.sqplan`, `.xml` and `.json` are read, and a file named on the command line is read whatever its extension. Symbolic links inside a folder, and companion .sql files that are links, are skipped; a file named on the command line is read even when it is a link. With `-watch`, a folder is polled every two seconds, and a new or rewritten plan appears in the list.
 
 Print the analysis instead of serving it:
 

@@ -1052,3 +1052,38 @@ func TestStatementSummaryRowsReturned(t *testing.T) {
 		t.Fatal("no statement whose root has no counters: the test checks nothing")
 	}
 }
+
+// TestHarmRawRefusedForFailedParse: a folder entry that fails to parse
+// holds no bytes, and the raw route serves nothing for a plan that failed,
+// even an upload, which keeps its bytes for its reload.
+func TestHarmRawRefusedForFailedParse(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "x.sqlplan"), []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newFolderRegistry(t)
+	if _, _, err := r.AddFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	if e := entryOf(t, r, "x.sqlplan"); e == nil || e.Err == "" {
+		t.Fatalf("entry %+v, want x.sqlplan with its error", e)
+	}
+	r.mu.Lock()
+	held := r.heldBytes
+	r.mu.Unlock()
+	if held != 0 {
+		t.Errorf("running total of held bytes %d after a failed folder entry, want 0", held)
+	}
+
+	ts := newTestServer(t)
+	e, err := ts.reg.AddUpload("x.sqlplan", []byte("SECRET"), nil)
+	if err != nil || e.Err == "" {
+		t.Fatalf("AddUpload: %+v, %v; want an entry with its error", e, err)
+	}
+	for _, q := range []string{"", "?as=text"} {
+		rec := ts.do(t, "GET", "/api/v1/plans/"+e.ID+"/raw"+q, ts.token, nil)
+		if rec.Code != http.StatusConflict || strings.Contains(rec.Body.String(), "SECRET") {
+			t.Errorf("GET raw%s of a failed upload: status %d, body %q; want 409 without SECRET", q, rec.Code, rec.Body.String())
+		}
+	}
+}

@@ -37,7 +37,7 @@ func TestWatchNewFileOnceStable(t *testing.T) {
 		t.Fatal(err)
 	}
 	touch(t, path, 0)
-	r := NewRegistry("")
+	r := newFolderRegistry(t)
 	w := NewWatcher(r, dir)
 	w.Poll()
 	if n := len(r.List()); n != 0 {
@@ -71,7 +71,7 @@ func TestWatchChangedFile(t *testing.T) {
 	path := filepath.Join(dir, "a.sqlplan")
 	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "a.sqlplan")
 	touch(t, path, 0)
-	r := NewRegistry("")
+	r := newFolderRegistry(t)
 	if _, _, err := r.AddFolder(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestWatchChangedFile(t *testing.T) {
 func TestWatchDeletedFile(t *testing.T) {
 	dir := t.TempDir()
 	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "a.sqlplan")
-	r := NewRegistry("")
+	r := newFolderRegistry(t)
 	if _, _, err := r.AddFolder(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestWatchClosedStaysClosed(t *testing.T) {
 	path := filepath.Join(dir, "a.sqlplan")
 	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "a.sqlplan")
 	touch(t, path, 0)
-	r := NewRegistry("")
+	r := newFolderRegistry(t)
 	got, _, err := r.AddFolder(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +178,7 @@ func TestPollCompanion(t *testing.T) {
 		}
 		touch(t, p, 0)
 	}
-	r := NewRegistry("")
+	r := newFolderRegistry(t)
 	w := NewWatcher(r, dir)
 	for range 3 {
 		w.Poll()
@@ -210,7 +210,7 @@ func TestPollNotLoadedNotRetried(t *testing.T) {
 	old := MaxHeldBytes
 	MaxHeldBytes = int64(len(data) / 2)
 	t.Cleanup(func() { MaxHeldBytes = old })
-	r := NewRegistry("")
+	r := newFolderRegistry(t)
 	w := NewWatcher(r, dir)
 	w.Poll()
 	w.Poll()
@@ -229,7 +229,7 @@ func TestPollNotLoadedNotRetried(t *testing.T) {
 func TestRunWatcher(t *testing.T) {
 	dir := t.TempDir()
 	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "a.sqlplan")
-	r := NewRegistry("")
+	r := newFolderRegistry(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -248,5 +248,20 @@ func TestRunWatcher(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not stop with its context")
+	}
+}
+
+// TestHarmWatchSkipsLink: a link in a watched folder is never listed.
+func TestHarmWatchSkipsLink(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "out.sqlplan")
+	secretPlan(t, outside)
+	dir := t.TempDir()
+	symlink(t, outside, filepath.Join(dir, "x.sqlplan"))
+	r := newFolderRegistry(t)
+	w := NewWatcher(r, dir)
+	w.Poll()
+	w.Poll()
+	if entryOf(t, r, "x.sqlplan") != nil || holdsSecret(r) {
+		t.Errorf("the watcher listed a link: %d entries", len(r.List()))
 	}
 }

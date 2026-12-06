@@ -5,7 +5,6 @@ package server
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -126,6 +125,11 @@ type Registry struct {
 	// an entry is added, replaced or removed, so that no check walks every
 	// entry.
 	heldBytes int64
+
+	// roots holds the folders read, each opened once, by absolute path:
+	// every read of a file found in a folder goes through its root, so the
+	// folder renamed and replaced by a link afterwards redirects nothing.
+	roots map[string]*os.Root
 }
 
 // NewRegistry returns an empty registry. engine is the -engine override; an
@@ -136,7 +140,70 @@ func NewRegistry(engine plan.Engine) *Registry {
 		byID:   map[string]*Entry{},
 		byPath: map[string]string{},
 		subs:   map[int]chan struct{}{},
+		roots:  map[string]*os.Root{},
 	}
+}
+
+// folderRoot returns the root opened on the folder dir (absolute), opening
+// it on the first call and returning the same root afterwards. When the
+// open fails (the folder does not exist yet), nothing is kept, so a later
+// call tries again.
+func (r *Registry) folderRoot(dir string) (*os.Root, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if root, ok := r.roots[dir]; ok {
+		return root, nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	if r.roots == nil {
+		r.roots = map[string]*os.Root{}
+	}
+	r.roots[dir] = root
+	return root, nil
+}
+
+// Close closes the folders the registry opened. A later read of a folder
+// opens it again.
+func (r *Registry) Close() error {
+	r.mu.Lock()
+	roots := r.roots
+	r.roots = map[string]*os.Root{}
+	r.mu.Unlock()
+	var errs []error
+	for _, root := range roots {
+		errs = append(errs, root.Close())
+	}
+	return errors.Join(errs...)
+}
+
+// regularIn is root.Lstat of name, with a result that is not a regular
+// file (a link, a FIFO, a folder) reported as absent.
+func regularIn(root *os.Root, name string) (os.FileInfo, error) {
+	st, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, &fs.PathError{Op: "lstat", Path: name, Err: fs.ErrNotExist}
+	}
+	return st, nil
+}
+
+// statEntry is what the disk says of the file of e: through its folder's
+// root, a link counting as absent, for an entry found in a folder; by path,
+// following a link, for a file named on the command line.
+func (r *Registry) statEntry(e *Entry) (os.FileInfo, error) {
+	if e.Folder == "" {
+		return os.Stat(e.Path)
+	}
+	root, err := r.folderRoot(e.Folder)
+	if err != nil {
+		return nil, err
+	}
+	return regularIn(root, e.Name)
 }
 
 // AddFile adds the plan file at path, with the file of the same base name
@@ -172,21 +239,26 @@ func (r *Registry) AddFile(path string) (*Entry, error) {
 // are listed NotLoaded, so the files loaded are a prefix in name order.
 // Once the registry holds MaxEntries entries, the plan files left are not
 // added: skipped counts those with a plan extension (files with another
-// extension are not read past the cap, so not counted).
+// extension are not read past the cap, so not counted). The folder is
+// opened once and kept until Close; links inside it are skipped, and a
+// folder of more than textout.MaxFolderEntries entries is refused.
 func (r *Registry) AddFolder(dir string) (out []*Entry, skipped int, err error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, 0, err
 	}
-	des, err := os.ReadDir(abs) // sorted by name
+	root, err := r.folderRoot(abs)
 	if err != nil {
 		return nil, 0, err
+	}
+	des, err := textout.ReadDirIn(root) // sorted by name
+	if err != nil {
+		return nil, 0, fmt.Errorf("%s: %w", dir, err)
 	}
 	full := false
 	for _, de := range des {
 		p := filepath.Join(abs, de.Name())
-		st, err := os.Stat(p) // follows symbolic links
-		if err != nil || !st.Mode().IsRegular() {
+		if _, err := regularIn(root, de.Name()); err != nil {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(de.Name()))
@@ -211,7 +283,7 @@ func (r *Registry) AddFolder(dir string) (out []*Entry, skipped int, err error) 
 			}
 			continue
 		}
-		if !isPlanExt(ext) && !r.sniff(p) {
+		if !isPlanExt(ext) && !r.sniff(root, de.Name(), p) {
 			continue
 		}
 		e, overCap, err := r.addPath(p, abs, full)
@@ -227,11 +299,17 @@ func (r *Registry) AddFolder(dir string) (out []*Entry, skipped int, err error) 
 	return out, skipped, nil
 }
 
-// sniff reports whether the file at p, which has no plan extension, holds
-// a plan that DetectEngine recognizes. The read goes through withLoad.
-func (r *Registry) sniff(p string) bool {
+// sniff reports whether the file name of the folder opened as root, at
+// path p, which has no plan extension, holds a plan that DetectEngine
+// recognizes. The read goes through withLoad and OpenIn.
+func (r *Registry) sniff(root *os.Root, name, p string) bool {
 	return r.withLoad(p, func() error {
-		data, err := readLimited(p)
+		f, err := textout.OpenIn(root, name)
+		if err != nil {
+			return err
+		}
+		data, err := textout.ReadLimited(f, sqlserver.MaxPlanBytes)
+		f.Close()
 		if err != nil {
 			return err
 		}
@@ -263,7 +341,7 @@ func (r *Registry) addPath(abs, folder string, notLoaded bool) (e *Entry, overCa
 	e = &Entry{Path: abs, Folder: folder, Name: filepath.Base(abs)}
 	if notLoaded {
 		e.NotLoaded = true
-		if st, err := os.Stat(abs); err == nil {
+		if st, err := r.statEntry(e); err == nil {
 			e.Size = st.Size()
 		}
 	} else {
@@ -320,27 +398,57 @@ func (r *Registry) load(e *Entry) {
 	})
 }
 
-// loadLocked is load, called with loadSem held.
+// loadLocked is load, called with loadSem held. A file found in a folder
+// is read through the folder's root (OpenIn: no link, no FIFO); a file
+// named on the command line by path, a link allowed, its companion through
+// a root opened on its directory for the load. An entry whose load fails
+// keeps neither its bytes nor its companion: nothing serves them, and a
+// reload reads the disk again.
 func (r *Registry) loadLocked(e *Entry) {
 	e.Raw, e.Companion, e.Plan, e.Err, e.NotLoaded = nil, nil, nil, "", false
-	data, err := readLimited(e.Path)
+	defer func() {
+		if e.Plan == nil {
+			e.Raw, e.Companion = nil, nil
+		}
+	}()
+	var (
+		f    *os.File
+		root *os.Root
+		err  error
+	)
+	if e.Folder != "" {
+		root, err = r.folderRoot(e.Folder)
+		if err == nil {
+			f, err = textout.OpenIn(root, e.Name)
+		}
+	} else {
+		f, err = os.Open(e.Path)
+		if err == nil {
+			if rt, err := os.OpenRoot(filepath.Dir(e.Path)); err == nil {
+				defer rt.Close()
+				root = rt
+			}
+		}
+	}
+	if err != nil {
+		e.Err = errText(e, err)
+		return
+	}
+	data, err := textout.ReadLimited(f, sqlserver.MaxPlanBytes)
+	f.Close()
 	if err != nil {
 		e.Err = errText(e, err)
 		return
 	}
 	e.Raw = data
 	e.Size = int64(len(data))
-	ext := filepath.Ext(e.Path)
-	if !strings.EqualFold(ext, ".sql") {
-		cp := strings.TrimSuffix(e.Path, ext) + ".sql"
-		if st, err := os.Stat(cp); err == nil && st.Mode().IsRegular() {
-			c, err := readCompanion(cp)
-			if err != nil {
-				e.Err = errText(e, err)
-				return
-			}
-			e.Companion = c
+	if root != nil {
+		c, err := textout.CompanionIn(root, filepath.Base(e.Path), e.Path)
+		if err != nil {
+			e.Err = errText(e, err)
+			return
 		}
+		e.Companion = c
 	}
 	r.parse(e, e.Path)
 }
@@ -370,7 +478,7 @@ func (r *Registry) parse(e *Entry, name string) {
 // cut to its base name.
 func errText(e *Entry, err error) string {
 	var pe *fs.PathError
-	if errors.As(err, &pe) && pe.Path == e.Path {
+	if errors.As(err, &pe) && (pe.Path == e.Path || (e.Path != "" && pe.Path == e.Name)) {
 		return pe.Op + ": " + pe.Err.Error()
 	}
 	s := err.Error()
@@ -554,7 +662,7 @@ func (r *Registry) Reload(id string) error {
 		return fmt.Errorf("no plan with ID %s", id)
 	}
 	if old.Path != "" {
-		if _, err := os.Stat(old.Path); errors.Is(err, fs.ErrNotExist) {
+		if _, err := r.statEntry(old); errors.Is(err, fs.ErrNotExist) {
 			if !old.Missing {
 				r.MarkMissing(old.Path)
 			}
@@ -615,40 +723,4 @@ func (r *Registry) notifyLocked() {
 		default:
 		}
 	}
-}
-
-// readCompanion reads at most MaxCompanionBytes+1 bytes of a companion
-// file, and refuses a larger one with sqlserver.ErrCompanionLimit.
-func readCompanion(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, sqlserver.MaxCompanionBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if len(data) > sqlserver.MaxCompanionBytes {
-		return nil, fmt.Errorf("%s: %w", path, sqlserver.ErrCompanionLimit)
-	}
-	return data, nil
-}
-
-// readLimited reads at most MaxPlanBytes+1 bytes of a file, so that an
-// oversized file is refused rather than held in memory whole.
-func readLimited(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, sqlserver.MaxPlanBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if len(data) > sqlserver.MaxPlanBytes {
-		return nil, fmt.Errorf("%s: file over the 64 MiB limit, refused", path)
-	}
-	return data, nil
 }

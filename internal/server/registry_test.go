@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -49,7 +50,7 @@ func TestRegistryCompanion(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "long_statement.sql"), []byte(full+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := NewRegistry("")
+	r := newFolderRegistry(t)
 	got, _, err := r.AddFolder(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +76,7 @@ func TestRegistryKeepsBrokenEntry(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "b_broken.sqlplan"), data[:1000], 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := NewRegistry("")
+	r := newFolderRegistry(t)
 	got, _, err := r.AddFolder(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +126,7 @@ func TestRegistryCap(t *testing.T) {
 	MaxHeldBytes = int64(2*len(data) + len(data)/2)
 	t.Cleanup(func() { MaxHeldBytes = old })
 
-	r := NewRegistry("")
+	r := newFolderRegistry(t)
 	got, _, err := r.AddFolder(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -308,9 +309,9 @@ func TestHarmHeldTotalsLinear(t *testing.T) {
 		}
 		return took
 	}
-	base := addFolder(NewRegistry(""))
+	base := addFolder(newFolderRegistry(t))
 
-	full := NewRegistry("")
+	full := newFolderRegistry(t)
 	for range 60_000 {
 		if _, err := full.AddUpload("u.sqlplan", []byte(tinyPlan), nil); err != nil {
 			t.Fatal(err)
@@ -377,7 +378,7 @@ func TestHarmParseSerialized(t *testing.T) {
 	}
 	dir := t.TempDir()
 	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "f.sqlplan")
-	r := NewRegistry("")
+	r := newFolderRegistry(t)
 	got, _, err := r.AddFolder(dir)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("AddFolder: %d entries, %v", len(got), err)
@@ -457,7 +458,7 @@ func TestHarmEntriesCap(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r := NewRegistry("")
+	r := newFolderRegistry(t)
 	got, skipped, err := r.AddFolder(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -508,5 +509,211 @@ func TestHarmUploadRouteCompanionLimit(t *testing.T) {
 	ts.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "16 MiB") {
 		t.Errorf("a .sql part of 16 MiB + 1: status %d, %q; want 413 naming 16 MiB", rec.Code, strings.TrimSpace(rec.Body.String()))
+	}
+}
+
+// newFolderRegistry returns an empty registry whose folder roots are
+// closed when the test ends, before its temporary folders are removed.
+func newFolderRegistry(t *testing.T) *Registry {
+	t.Helper()
+	r := NewRegistry("")
+	t.Cleanup(func() { r.Close() })
+	return r
+}
+
+// symlink makes newname a link to oldname, skipping the test on Windows
+// when links need a privilege the account lacks.
+func symlink(t *testing.T, oldname, newname string) {
+	t.Helper()
+	if err := os.Symlink(oldname, newname); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symbolic links unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+}
+
+// secretPlan writes to path a valid plan whose statement text holds
+// SECRET.
+func secretPlan(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(testcorpus.Path(t, "lab/panel1/row_serial.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(string(data), `StatementText="`, `StatementText="SECRET `, 1))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// holdsSecret reports whether an entry of r holds SECRET in its bytes, its
+// companion or its statement texts.
+func holdsSecret(r *Registry) bool {
+	for _, e := range r.List() {
+		if strings.Contains(string(e.Raw), "SECRET") || strings.Contains(string(e.Companion), "SECRET") {
+			return true
+		}
+		if e.Plan != nil {
+			if strings.Contains(e.Plan.CompanionText, "SECRET") {
+				return true
+			}
+			for _, st := range e.Plan.Statements {
+				if strings.Contains(st.Text, "SECRET") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// TestHarmFolderListingCap: a folder of more than MaxFolderEntries entries
+// is refused.
+func TestHarmFolderListingCap(t *testing.T) {
+	old := textout.MaxFolderEntries
+	textout.MaxFolderEntries = 10
+	t.Cleanup(func() { textout.MaxFolderEntries = old })
+	dir := t.TempDir()
+	for i := range 11 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%02d.txt", i)), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, err := newFolderRegistry(t).AddFolder(dir)
+	if err == nil || !strings.Contains(err.Error(), "folder holds more than 10 entries, refused") {
+		t.Errorf("AddFolder of 11 entries under a cap of 10: %v, want the refusal", err)
+	}
+}
+
+// TestHarmFolderSkipsLinkedPlan: a plan file of a folder that is a link to
+// a plan outside is not listed.
+func TestHarmFolderSkipsLinkedPlan(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "out.sqlplan")
+	secretPlan(t, outside)
+	dir := t.TempDir()
+	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "a.sqlplan")
+	symlink(t, outside, filepath.Join(dir, "x.sqlplan"))
+	r := newFolderRegistry(t)
+	got, _, err := r.AddFolder(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || entryOf(t, r, "x.sqlplan") != nil || holdsSecret(r) {
+		t.Errorf("AddFolder gave %d entries (x.sqlplan listed: %v), want only a.sqlplan", len(got), entryOf(t, r, "x.sqlplan") != nil)
+	}
+}
+
+// TestHarmFolderSkipsLinkedCompanion: a .sql beside a plan that is a link
+// to a file holding SECRET is not read; the plan loads without it.
+func TestHarmFolderSkipsLinkedCompanion(t *testing.T) {
+	src := testcorpus.Path(t, "lab/panel1/long_statement.sqlplan")
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig, err := textout.LoadBytes(src, data, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	copyPlan(t, "lab/panel1/long_statement.sqlplan", dir, "q.sqlplan")
+	secret := orig.Statements[0].Text + ", 99999) -- SECRET\n"
+	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte(secret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, "secret.txt", filepath.Join(dir, "q.sql"))
+	r := newFolderRegistry(t)
+	if _, _, err := r.AddFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	e := entryOf(t, r, "q.sqlplan")
+	if e == nil || e.Err != "" || e.Plan == nil {
+		t.Fatalf("entry %+v, want q.sqlplan loaded with no error", e)
+	}
+	if len(e.Companion) != 0 || holdsSecret(r) {
+		t.Errorf("the linked companion was read: %d companion bytes", len(e.Companion))
+	}
+}
+
+// TestHarmReloadRefusesLinkReplacement: a loaded folder entry whose file
+// is replaced by a link to a file outside is missing on reload, and keeps
+// the bytes it held.
+func TestHarmReloadRefusesLinkReplacement(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "out.sqlplan")
+	secretPlan(t, outside)
+	dir := t.TempDir()
+	raw := copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "q.sqlplan")
+	r := newFolderRegistry(t)
+	if _, _, err := r.AddFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	e := entryOf(t, r, "q.sqlplan")
+	if e == nil || e.Plan == nil {
+		t.Fatalf("entry %+v, want q.sqlplan loaded", e)
+	}
+	if err := os.Remove(filepath.Join(dir, "q.sqlplan")); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, outside, filepath.Join(dir, "q.sqlplan"))
+	err := r.Reload(e.ID)
+	if !errors.Is(err, ErrFileMissing) {
+		t.Errorf("Reload: %v, want ErrFileMissing", err)
+	}
+	e = entryOf(t, r, "q.sqlplan")
+	if !e.Missing || string(e.Raw) != string(raw) || holdsSecret(r) {
+		t.Errorf("after Reload: Missing %v, Raw unchanged %v, want true and true", e.Missing, string(e.Raw) == string(raw))
+	}
+}
+
+// TestHarmFolderReplacedByLink: a folder renamed after AddFolder, with a
+// link to another folder holding SECRET plans in its place, redirects
+// neither the watcher nor a reload.
+func TestHarmFolderReplacedByLink(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "plans")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "q.sqlplan")
+	other := filepath.Join(base, "other")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secretPlan(t, filepath.Join(other, "q.sqlplan"))
+	secretPlan(t, filepath.Join(other, "new.sqlplan"))
+	r := newFolderRegistry(t)
+	if _, _, err := r.AddFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWatcher(r, dir)
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, other, dir)
+	w.Poll()
+	w.Poll()
+	e := entryOf(t, r, "q.sqlplan")
+	if e == nil {
+		t.Fatal("q.sqlplan is no longer listed")
+	}
+	if err := r.Reload(e.ID); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if holdsSecret(r) || entryOf(t, r, "new.sqlplan") != nil {
+		t.Errorf("a plan of the linked folder was read: new.sqlplan listed %v", entryOf(t, r, "new.sqlplan") != nil)
+	}
+}
+
+// TestHarmCommandLineLinkAllowed: a file named on the command line is read
+// even when it is a link.
+func TestHarmCommandLineLinkAllowed(t *testing.T) {
+	dir := t.TempDir()
+	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "real.sqlplan")
+	link := filepath.Join(dir, "link.sqlplan")
+	symlink(t, filepath.Join(dir, "real.sqlplan"), link)
+	e, err := NewRegistry("").AddFile(link)
+	if err != nil || e.Err != "" || e.Plan == nil {
+		t.Fatalf("AddFile of a link: %+v, %v; want the plan loaded", e, err)
 	}
 }

@@ -5,15 +5,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/memguard"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/server"
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
 )
 
 // A command-line path that does not exist stays in the plan list as an
@@ -142,5 +145,131 @@ func TestHarmCeilingEnv(t *testing.T) {
 		if got != c.want || (warn.Len() > 0) != c.warn {
 			t.Errorf("SPA_MEMORY_CEILING_MB=%q: ceiling %d, warning %q; want %d, warning %v", c.value, got, warn.String(), c.want, c.warn)
 		}
+	}
+}
+
+// symlink makes newname a link to oldname, skipping the test on Windows
+// when links need a privilege the account lacks.
+func symlink(t *testing.T, oldname, newname string) {
+	t.Helper()
+	if err := os.Symlink(oldname, newname); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symbolic links unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+}
+
+// writePlan writes to path the corpus plan row_serial, with SECRET at the
+// start of its statement text when secret is set.
+func writePlan(t *testing.T, path string, secret bool) {
+	t.Helper()
+	data, err := os.ReadFile(testcorpus.Path(t, "lab/panel1/row_serial.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secret {
+		data = []byte(strings.Replace(string(data), `StatementText="`, `StatementText="SECRET `, 1))
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestHarmFormatFolderSkipsSwap: -format on a folder reads its entries
+// through the folder opened at listing: an entry replaced by a link to a
+// SECRET plan after the listing is refused, and the folder renamed and
+// replaced by a link to a SECRET folder redirects nothing.
+func TestHarmFormatFolderSkipsSwap(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		swap func(t *testing.T, dir, secretDir string)
+	}{
+		{"entry replaced by a link", func(t *testing.T, dir, secretDir string) {
+			if err := os.Remove(filepath.Join(dir, "b.sqlplan")); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, filepath.Join(secretDir, "b.sqlplan"), filepath.Join(dir, "b.sqlplan"))
+		}},
+		{"folder replaced by a link", func(t *testing.T, dir, secretDir string) {
+			if err := os.Rename(dir, dir+".old"); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, secretDir, dir)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			base := t.TempDir()
+			dir := filepath.Join(base, "plans")
+			secretDir := filepath.Join(base, "secret")
+			for _, d := range []string{dir, secretDir} {
+				if err := os.Mkdir(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, n := range []string{"a.sqlplan", "b.sqlplan"} {
+				writePlan(t, filepath.Join(dir, n), false)
+				writePlan(t, filepath.Join(secretDir, n), true)
+			}
+			// The secret plans show SECRET when read.
+			var probe bytes.Buffer
+			run([]string{"-format", "text", secretDir}, &probe, io.Discard)
+			if !strings.Contains(probe.String(), "SECRET") {
+				t.Fatal("the secret plans do not show SECRET in the text output")
+			}
+			old := afterExpand
+			t.Cleanup(func() { afterExpand = old })
+			afterExpand = func() { c.swap(t, dir, secretDir) }
+			var stdout, stderr bytes.Buffer
+			run([]string{"-format", "text", dir}, &stdout, &stderr)
+			if strings.Contains(stdout.String(), "SECRET") || strings.Contains(stderr.String(), "SECRET") {
+				t.Errorf("the output holds SECRET; stderr %q", stderr.String())
+			}
+		})
+	}
+}
+
+// TestHarmCommandLinePipe: a plan named on the command line that is a FIFO
+// (as a process substitution gives) is read whole: same output as on the
+// file, after the first line, which names the source.
+func TestHarmCommandLinePipe(t *testing.T) {
+	src := testcorpus.Path(t, "lab/panel1/row_par.sqlplan")
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "pipe")
+	if !mkfifo(t, fifo) {
+		t.Skip("no FIFO outside Unix")
+	}
+	bin := filepath.Join(dir, "sql-plan-analyzer")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	want, err := exec.Command(bin, "-format", "text", src).Output()
+	if err != nil {
+		t.Fatalf("-format text on the file: %v", err)
+	}
+	go func() {
+		f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+		if err != nil {
+			return
+		}
+		f.Write(data)
+		f.Close()
+	}()
+	cmd := exec.Command(bin, "-format", "text", fifo)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	got, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("-format text on a FIFO: %v, stderr %q", err, stderr.String())
+	}
+	_, w, _ := strings.Cut(string(want), "\n")
+	_, g, _ := strings.Cut(string(got), "\n")
+	if g != w || len(g) == 0 {
+		t.Errorf("output on the FIFO differs from the output on the file after the first line:\n%s\n---\n%s", g, w)
 	}
 }

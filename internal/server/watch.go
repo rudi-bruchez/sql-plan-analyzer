@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/textout"
 )
 
 // sig is what a polling pass sees of a file: its size and modification time.
@@ -52,12 +54,17 @@ func NewWatcher(reg *Registry, dir string) *Watcher {
 		skipped: map[string]sig{},
 		sql:     map[string]sig{},
 	}
+	root, err := reg.folderRoot(dir)
+	if err != nil {
+		return w // Poll opens the folder once it exists
+	}
 	for _, e := range w.entries() {
-		if st, err := os.Stat(e.Path); err == nil {
+		if st, err := reg.statEntry(e); err == nil {
 			w.known[e.Path] = sigOf(st)
 		}
-		if st, err := os.Stat(companionPath(e.Path)); err == nil {
-			w.sql[companionPath(e.Path)] = sigOf(st)
+		cp := companionPath(e.Path)
+		if st, err := regularIn(root, filepath.Base(cp)); err == nil {
+			w.sql[cp] = sigOf(st)
 		}
 	}
 	return w
@@ -94,10 +101,17 @@ func (w *Watcher) Run(ctx context.Context, every time.Duration) {
 	}
 }
 
-// Poll makes one polling pass over the folder.
+// Poll makes one polling pass over the folder. Every file is looked at
+// through the folder's root, opened once: a link is skipped, and a plan or
+// companion that became a link counts as gone.
 func (w *Watcher) Poll() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+
+	root, err := w.reg.folderRoot(w.dir)
+	if err != nil {
+		return
+	}
 
 	held := map[string]*Entry{}
 	for _, e := range w.entries() {
@@ -106,14 +120,14 @@ func (w *Watcher) Poll() {
 
 	// Deleted files, and companions that came, changed or went.
 	for p, e := range held {
-		if _, err := os.Stat(p); err != nil {
+		if _, err := w.reg.statEntry(e); err != nil {
 			if os.IsNotExist(err) && !e.Missing {
 				w.reg.MarkMissing(p)
 			}
 			continue
 		}
 		cp := companionPath(p)
-		cst, err := os.Stat(cp)
+		cst, err := regularIn(root, filepath.Base(cp))
 		old, had := w.sql[cp]
 		switch {
 		case err == nil:
@@ -130,7 +144,7 @@ func (w *Watcher) Poll() {
 		}
 	}
 
-	des, err := os.ReadDir(w.dir) // sorted by name
+	des, err := textout.ReadDirIn(root) // sorted by name
 	if err != nil {
 		return
 	}
@@ -142,8 +156,8 @@ func (w *Watcher) Poll() {
 	}
 	for _, de := range des {
 		p := filepath.Join(w.dir, de.Name())
-		st, err := os.Stat(p) // follows symbolic links
-		if err != nil || !st.Mode().IsRegular() {
+		st, err := regularIn(root, de.Name())
+		if err != nil {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(de.Name()))
@@ -185,7 +199,7 @@ func (w *Watcher) Poll() {
 		if w.reg.atCap() {
 			continue
 		}
-		if !isPlanExt(ext) && !w.reg.sniff(p) {
+		if !isPlanExt(ext) && !w.reg.sniff(root, de.Name(), p) {
 			w.skipped[p] = s
 			continue
 		}
@@ -196,14 +210,14 @@ func (w *Watcher) Poll() {
 			continue // MaxEntries reached meanwhile
 		}
 		w.known[p] = s
-		if cst, err := os.Stat(companionPath(p)); err == nil {
+		if cst, err := regularIn(root, filepath.Base(companionPath(p))); err == nil {
 			w.sql[companionPath(p)] = sigOf(cst)
 		}
 	}
 	w.seen = seen
 	for k := range w.known { // forget files that left the folder
 		if _, ok := seen[k]; !ok && held[k] == nil { // a held one keeps it through a deletion
-			if _, err := os.Stat(k); err != nil {
+			if _, err := regularIn(root, filepath.Base(k)); err != nil {
 				delete(w.known, k)
 			}
 		}

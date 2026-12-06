@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -139,10 +138,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUnsupported
 	}
 	files, status := expand(fs.Args(), stderr)
+	// Each folder's root is closed after its last entry, and those left
+	// open when the loop ends early are closed on return.
+	closed := map[*os.Root]bool{}
+	defer func() {
+		for _, f := range files {
+			if f.Root != nil && !closed[f.Root] {
+				closed[f.Root] = true
+				f.Root.Close()
+			}
+		}
+	}()
+	if afterExpand != nil {
+		afterExpand()
+	}
 	w := bufio.NewWriter(stdout)
 	defer w.Flush()
 	for i, f := range files {
 		st, fatal := formatOne(w, stderr, f, eng, *format, *top, i > 0)
+		if f.Root != nil && (i+1 == len(files) || files[i+1].Root != f.Root) {
+			closed[f.Root] = true
+			f.Root.Close()
+		}
 		if fatal {
 			return exitError
 		}
@@ -151,13 +168,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return status
 }
 
-// formatOne loads the plan file f and writes its analysis to w, inside
+// afterExpand, when set, is called by run between the listing of the
+// arguments and the loading of the files. It is nil in production; tests
+// use it to change the folder in between.
+var afterExpand func()
+
+// formatOne loads the plan file of f and writes its analysis to w, inside
 // memguard.Loading so that a ceiling stop while writing the output also
 // names the file. It returns the exit status for this file, and fatal when
 // the output could not be written.
-func formatOne(w, stderr io.Writer, f string, eng plan.Engine, format string, top int, sep bool) (status int, fatal bool) {
-	defer memguard.Loading(f)()
-	p, err := textout.LoadEngine(f, eng)
+func formatOne(w, stderr io.Writer, f formatInput, eng plan.Engine, format string, top int, sep bool) (status int, fatal bool) {
+	defer memguard.Loading(f.Path)()
+	var p *plan.Plan
+	var err error
+	if f.Root != nil {
+		p, err = textout.LoadFolderEntry(f.Root, f.Name, f.Path, eng)
+	} else {
+		p, err = textout.LoadEngine(f.Path, eng)
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		if errors.Is(err, textout.ErrPostgresNotSupported) {
@@ -221,6 +249,7 @@ func serve(args []string, eng plan.Engine, port int, noBrowser, watch bool, stdo
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	reg := server.NewRegistry(eng)
+	defer reg.Close()
 	watching := addArgs(ctx, reg, args, watch, stderr)
 	if watch && !watching {
 		fmt.Fprintln(stderr, "-watch: no folder given, nothing to watch")
@@ -259,11 +288,24 @@ func serve(args []string, eng plan.Engine, port int, noBrowser, watch bool, stdo
 // planExtensions are the extensions of the files read from a folder.
 var planExtensions = map[string]bool{".sqlplan": true, ".sqplan": true, ".xml": true, ".json": true}
 
+// formatInput is one file for -format: a file named on the command line
+// (Root nil), or the entry Name of a folder opened as Root. Path names it
+// in the output.
+type formatInput struct {
+	Path string
+	Root *os.Root
+	Name string
+}
+
 // expand replaces each folder of args by its plan files, one level deep
-// (spec 11.2), sorted by name. A file named explicitly is kept whatever its
-// extension: its engine is then detected from its content.
-func expand(args []string, stderr io.Writer) ([]string, int) {
-	var out []string
+// (spec 11.2), sorted by name. A folder is opened once as a root and listed
+// through it, links skipped; its entries are read through that root, so the
+// folder replaced by a link after the listing redirects nothing. A folder
+// that yields no entry has its root closed here; the others are closed by
+// run. A file named explicitly is kept whatever its extension: its engine
+// is then detected from its content.
+func expand(args []string, stderr io.Writer) ([]formatInput, int) {
+	var out []formatInput
 	status := 0
 	for _, a := range args {
 		st, err := os.Stat(a)
@@ -273,23 +315,32 @@ func expand(args []string, stderr io.Writer) ([]string, int) {
 			continue
 		}
 		if !st.IsDir() {
-			out = append(out, a)
+			out = append(out, formatInput{Path: a})
 			continue
 		}
-		entries, err := os.ReadDir(a)
+		root, err := os.OpenRoot(a)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			status = exitError
 			continue
 		}
-		var names []string
+		entries, err := textout.ReadDirIn(root) // sorted by name
+		if err != nil {
+			root.Close()
+			fmt.Fprintf(stderr, "%s: %v\n", a, err)
+			status = exitError
+			continue
+		}
+		n := 0
 		for _, e := range entries {
 			if e.Type().IsRegular() && planExtensions[strings.ToLower(filepath.Ext(e.Name()))] {
-				names = append(names, filepath.Join(a, e.Name()))
+				out = append(out, formatInput{Path: filepath.Join(a, e.Name()), Root: root, Name: e.Name()})
+				n++
 			}
 		}
-		sort.Strings(names)
-		out = append(out, names...)
+		if n == 0 {
+			root.Close()
+		}
 	}
 	return out, status
 }
