@@ -231,7 +231,7 @@ var beforeReopen func()
 const (
 	goneNotice  = "the folder %s is gone; it is read again once a folder is created under that name\n"
 	linkNotice  = "the folder %s was replaced by a link, which is not followed: the plans of the link's target are not read\n"
-	movedNotice = "the folder %s no longer leads to the folder first opened, and is not read again; restart the tool to read it\n"
+	movedNotice = "the folder %s no longer leads to the folder first opened, and is not read while it does not\n"
 )
 
 // openFolder opens the folder dir, recording the target of the link dir
