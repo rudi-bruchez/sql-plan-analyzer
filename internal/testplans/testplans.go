@@ -6,6 +6,8 @@ package testplans
 import (
 	"strconv"
 	"strings"
+	"testing"
+	"time"
 )
 
 // Header opens a showplan document down to its Statements element.
@@ -58,4 +60,87 @@ func Concatenation(first, scans int, extra string) string {
 // scans sibling Table Scans: scans+1 operators.
 func ScanStmt(scans int) string {
 	return Stmt(Concatenation(0, scans, ""))
+}
+
+// ExpressionPlan gives the expression plan of k: one statement whose root is
+// a Compute Scalar over a Constant Scan, the Compute Scalar's DefinedValues
+// holding k separate definitions of Expr0 as (1), then k values Expr1000 to
+// Expr{999+k}, each defined as [Expr0]+(1). Every Expr0 definition is thus
+// referenced by k names: k*k ReferencedBy entries in the Expressions tab.
+func ExpressionPlan(k int) []byte {
+	var sb strings.Builder
+	sb.Grow(k*260 + 400)
+	sb.WriteString(`<RelOp NodeId="0" PhysicalOp="Compute Scalar" LogicalOp="Compute Scalar" EstimateRows="1"><OutputList/><ComputeScalar><DefinedValues>`)
+	for i := 0; i < k; i++ {
+		sb.WriteString(`<DefinedValue><ColumnReference Column="Expr0"/><ScalarOperator ScalarString="(1)"><Const ConstValue="(1)"/></ScalarOperator></DefinedValue>`)
+	}
+	for i := 0; i < k; i++ {
+		sb.WriteString(`<DefinedValue><ColumnReference Column="Expr` + strconv.Itoa(1000+i) + `"/><ScalarOperator ScalarString="[Expr0]+(1)"><Identifier><ColumnReference Column="Expr0"/></Identifier></ScalarOperator></DefinedValue>`)
+	}
+	sb.WriteString(`</DefinedValues>` + ConstantScan(1) + `</ComputeScalar></RelOp>`)
+	return Showplan(Stmt(sb.String()))
+}
+
+// ConstantScan gives a Constant Scan RelOp with the given NodeId.
+func ConstantScan(id int) string {
+	return `<RelOp NodeId="` + strconv.Itoa(id) + `" PhysicalOp="Constant Scan" LogicalOp="Constant Scan" EstimateRows="1"><OutputList/><ConstantScan/></RelOp>`
+}
+
+// SeekKey gives a seek key with one EQ prefix: its RangeColumns hold cols
+// (ColumnReference elements) and its one range expression has the
+// ScalarString s.
+func SeekKey(cols, s string) string {
+	return `<SeekPredicateNew><SeekKeys><Prefix ScanType="EQ"><RangeColumns>` + cols +
+		`</RangeColumns><RangeExpressions><ScalarOperator ScalarString="` + s +
+		`"/></RangeExpressions></Prefix></SeekKeys></SeekPredicateNew>`
+}
+
+// NestedSeekLeafKey is the leaf key of the nested-seek plan: one range
+// column [t].c, and the ScalarString "[t].[c]=1," repeated 1,024 times.
+func NestedSeekLeafKey() string {
+	return SeekKey(`<ColumnReference Table="[t]" Column="c"/>`, strings.Repeat("[t].[c]=1,", 1024))
+}
+
+// NestedSeekPlan gives one statement whose root is a Concatenation over
+// chains chains of depth Index Seek operators of [t], each operator the only
+// child of the SeekPredicates of the one above it (no SeekPredicateNew or
+// SeekKeys between operators), the innermost SeekPredicates holding leaf.
+// Each operator is
+// <RelOp NodeId="i" PhysicalOp="Index Seek" ...><OutputList/><IndexScan>
+// <Object Table="[t]" Index="[i]"/><SeekPredicates>X</SeekPredicates>
+// </IndexScan></RelOp>. With chains 30, depth 300 and NestedSeekLeafKey it
+// is the nested-seek plan (about 2.33 MB, XML depth about 913).
+func NestedSeekPlan(chains, depth int, leaf string) []byte {
+	const open = `" PhysicalOp="Index Seek" LogicalOp="Index Seek" EstimateRows="1" EstimatedTotalSubtreeCost="1"><OutputList/><IndexScan><Object Table="[t]" Index="[i]"/><SeekPredicates>`
+	const closing = `</SeekPredicates></IndexScan></RelOp>`
+	var sb strings.Builder
+	sb.Grow(chains*(depth*(len(open)+len(closing)+24)+len(leaf)) + 400)
+	sb.WriteString(`<RelOp NodeId="0" PhysicalOp="Concatenation" LogicalOp="Concatenation" EstimateRows="1" EstimatedTotalSubtreeCost="1"><OutputList/><Concat>`)
+	id := 1
+	for c := 0; c < chains; c++ {
+		for d := 0; d < depth; d++ {
+			sb.WriteString(`<RelOp NodeId="` + strconv.Itoa(id) + open)
+			id++
+		}
+		sb.WriteString(leaf)
+		for d := 0; d < depth; d++ {
+			sb.WriteString(closing)
+		}
+	}
+	sb.WriteString(`</Concat></RelOp>`)
+	return Showplan(Stmt(sb.String()))
+}
+
+// WithinTime runs f and fails the test when it took longer than bound,
+// measured with time.Since. It logs the time taken and returns it.
+func WithinTime(tb testing.TB, bound time.Duration, f func()) time.Duration {
+	tb.Helper()
+	start := time.Now()
+	f()
+	took := time.Since(start)
+	tb.Logf("took %v (bound %v)", took, bound)
+	if took > bound {
+		tb.Errorf("took %v, over the %v bound", took, bound)
+	}
+	return took
 }
