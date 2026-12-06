@@ -274,9 +274,13 @@ func serve(args []string, eng plan.Engine, port int, noBrowser, watch bool, stdo
 	}
 	fmt.Fprintln(stdout, url)
 	if !noBrowser {
-		if name, err := server.OpenBrowser(url); err != nil {
+		name, cleanup, err := server.OpenBrowser(url)
+		if err != nil {
 			fmt.Fprintf(stderr, "browser not opened (%s: %v): open the URL above\n", name, err)
 		}
+		// The page holding the token lives until shutdown: a browser may
+		// start late, and a killed process leaves a file of a dead server.
+		defer cleanup()
 	}
 	if err := srv.Serve(ctx); err != nil {
 		fmt.Fprintln(stderr, err)
