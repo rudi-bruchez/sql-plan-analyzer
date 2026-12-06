@@ -55,8 +55,12 @@ pack, http://www.fatcow.com/free-icons (tools/overlays.png)."
 
   Author:     Fat Cow Web Hosting, "Farm Fresh" web icons
   Source:     http://www.fatcow.com/free-icons
-  License:    the fork's README.md names the source but states no license
-              for these three icons
+  License:    Creative Commons Attribution 3.0 United States,
+              https://creativecommons.org/licenses/by/3.0/us/ ; the Fat Cow
+              terms of use ask for a link to http://www.fatcow.com/free-icons
+              in the credits of the software. The page now redirects to
+              Network Solutions; the terms were read on the archived copy
+              https://web.archive.org/web/20230325225910/https://www.fatcow.com/free-icons
 
 
 Front-end dependencies

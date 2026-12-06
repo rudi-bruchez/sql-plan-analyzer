@@ -32,7 +32,8 @@
   <h3>Overlay icons</h3>
   <p>
     The batch mode, parallelism and warning overlays come from the Fat Cow "Farm Fresh" web icons pack
-    (www.fatcow.com/free-icons), as the rudi-bruchez/query-plan fork states.
+    (www.fatcow.com/free-icons), as the rudi-bruchez/query-plan fork states, licensed under CC BY 3.0 US
+    (creativecommons.org/licenses/by/3.0/us).
   </p>
 
   <h3>Front-end libraries</h3>
