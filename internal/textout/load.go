@@ -129,13 +129,31 @@ func LoadEngine(path string, engine plan.Engine) (*plan.Plan, error) {
 	if ext := filepath.Ext(path); !strings.EqualFold(ext, ".sql") {
 		cp := strings.TrimSuffix(path, ext) + ".sql"
 		if st, err := os.Stat(cp); err == nil && st.Mode().IsRegular() {
-			companion, err = readLimited(cp)
+			companion, err = readCompanion(cp)
 			if err != nil {
 				return nil, err
 			}
 		}
 	}
 	return LoadBytes(path, data, companion, engine)
+}
+
+// readCompanion reads at most MaxCompanionBytes+1 bytes of a companion
+// file, and refuses a larger one with sqlserver.ErrCompanionLimit.
+func readCompanion(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, sqlserver.MaxCompanionBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(data) > sqlserver.MaxCompanionBytes {
+		return nil, fmt.Errorf("%s: %w", path, sqlserver.ErrCompanionLimit)
+	}
+	return data, nil
 }
 
 // readLimited reads at most MaxPlanBytes+1 bytes of a file, so that an

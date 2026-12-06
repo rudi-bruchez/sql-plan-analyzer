@@ -43,13 +43,24 @@ func batchText(p *plan.Plan) (string, [][2]int) {
 		}
 		text = b.String()
 	}
+	// The starts are measured in one pass: a cursor advances from one start
+	// to the next. A statement's end can pass the next one's start (a
+	// truncated statement completed to the end of a bracketed name the next
+	// one starts in), so the cursor moves over starts only, and each length
+	// is measured on its own span. Starts do not decrease; should one, the
+	// cursor starts again from the beginning.
+	at0, units := 0, 0
 	for i, at := range bytesAt {
 		if at[0] < 0 {
 			spans[i] = at
 			continue
 		}
-		start := utf16Len(text[:at[0]])
-		spans[i] = [2]int{start, start + utf16Len(text[at[0]:at[1]])}
+		if at[0] < at0 {
+			at0, units = 0, 0
+		}
+		units += utf16Len(text[at0:at[0]])
+		at0 = at[0]
+		spans[i] = [2]int{units, units + utf16Len(text[at[0]:at[1]])}
 	}
 	return text, spans
 }

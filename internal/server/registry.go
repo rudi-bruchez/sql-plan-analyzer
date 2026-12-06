@@ -211,7 +211,7 @@ func (r *Registry) load(e *Entry) {
 	if !strings.EqualFold(ext, ".sql") {
 		cp := strings.TrimSuffix(e.Path, ext) + ".sql"
 		if st, err := os.Stat(cp); err == nil && st.Mode().IsRegular() {
-			c, err := readLimited(cp)
+			c, err := readCompanion(cp)
 			if err != nil {
 				e.Err = errText(e, err)
 				return
@@ -270,8 +270,8 @@ func (r *Registry) AddUpload(name string, data, companion []byte) (*Entry, error
 	if len(data) > sqlserver.MaxPlanBytes {
 		return nil, fmt.Errorf("%s: file over the 64 MiB limit, refused", name)
 	}
-	if len(companion) > sqlserver.MaxPlanBytes {
-		return nil, fmt.Errorf("%s: companion file over the 64 MiB limit, refused", name)
+	if len(companion) > sqlserver.MaxCompanionBytes {
+		return nil, fmt.Errorf("%s: %w", name, sqlserver.ErrCompanionLimit)
 	}
 	e := &Entry{Name: filepath.Base(name), Size: int64(len(data)), Raw: data, Companion: companion}
 	r.mu.Lock()
@@ -476,6 +476,24 @@ func (r *Registry) notifyLocked() {
 		default:
 		}
 	}
+}
+
+// readCompanion reads at most MaxCompanionBytes+1 bytes of a companion
+// file, and refuses a larger one with sqlserver.ErrCompanionLimit.
+func readCompanion(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, sqlserver.MaxCompanionBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(data) > sqlserver.MaxCompanionBytes {
+		return nil, fmt.Errorf("%s: %w", path, sqlserver.ErrCompanionLimit)
+	}
+	return data, nil
 }
 
 // readLimited reads at most MaxPlanBytes+1 bytes of a file, so that an
