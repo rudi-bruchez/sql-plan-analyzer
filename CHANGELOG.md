@@ -2,7 +2,29 @@
 
 All notable changes to this project are documented in this file. Versions follow semantic versioning.
 
-## 1.0.0 (2026-12-05)
+## 1.0.1 (2026-12-06)
+
+Hardening: a crafted plan could exhaust memory or make the tool read files it should not.
+
+### Security
+
+- A memory ceiling (3 GiB, `SPA_MEMORY_CEILING_MB`) stops the tool with exit status 3 and names the plan it was loading.
+- Plans over stated limits (elements, attributes, nesting depth, operators, statements, names, expression references) are refused with an error that names the limit and its value.
+- Numbers in a plan that are out of range read as absent, so output stays finite.
+- The plan passes (output sources, statistics marking, companion matching, join tab, predicate formatting, batch text) are linear or budgeted, and companion files over 16 MiB are refused.
+- The registry keeps running totals, parses one plan at a time and holds at most 10,000 entries.
+- Folders no longer follow symbolic links, and an entry that failed to load serves nothing.
+- The browser is opened through a private file, so the token stays out of the launcher's command line and the process list.
+- A self time is left unknown when a thread lacks its time counter, instead of being computed from the threads that have one.
+- Idle connections are closed after 120 s, and the plan list and JSON output are streamed.
+- Each plan is analyzed first in a child process under a 120 s deadline and three fifths of the memory ceiling, and the plans held are capped at a quarter of the ceiling.
+
+### Changed
+
+- With `-format`, each file is analyzed in a child before it is read, so a folder costs about two loads per file.
+- The plans held are limited by their memory weight (768 MiB at the default ceiling) as well as by their files (128 MiB).
+
+
 
 First release, for SQL Server plans.
 

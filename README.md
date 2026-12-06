@@ -66,9 +66,9 @@ sql-plan-analyzer -format text query.sqlplan
 sql-plan-analyzer -format json plans/ > plans.jsonl
 ```
 
-`-format json` writes one JSON document per plan, one per line (JSON Lines). The exit status is 0 on success, 1 when a file could not be read, and 2 for a usage error or a PostgreSQL plan.
+`-format json` writes one JSON document per plan, one per line (JSON Lines). The exit status is 0 on success, 1 when a file could not be read, 2 for a usage error or a PostgreSQL plan, and 3 when the tool stopped at its memory ceiling (see Security). With `-format`, each file is analyzed in a child process before it is read, so a folder costs about two loads per file.
 
-Limits: a plan file larger than 64 MiB is refused, and the plans held add up to at most 128 MiB. The interface settings (panel sizes, chosen columns) are saved in `sql-plan-analyzer/settings.json` under your user configuration folder.
+Limits: a plan file larger than 64 MiB is refused, and the plan files held add up to at most 128 MiB, taking at most a quarter of the memory ceiling (768 MiB) once loaded (the Security section lists the other limits). The interface settings (panel sizes, chosen columns) are saved in `sql-plan-analyzer/settings.json` under your user configuration folder.
 
 ## Plan types
 
@@ -85,6 +85,19 @@ Many actual plans have no `QueryTimeStats`; the statement elapsed and CPU are th
 ## Security
 
 The server listens on `127.0.0.1` only. Every API route needs the token of the printed URL, requests with a foreign `Host` header are refused, no cookie is ever set, and the page runs under a strict Content Security Policy. Strings read from a plan are always shown as text, never as markup.
+
+> [!WARNING]
+> Plan files are untrusted input. The tool refuses plans over its limits (64 MiB, 2,500,000 XML elements, 4,000,000 attributes, 10,000 attributes on one element, 4 MiB in one attribute, nesting depth 1,024, 200,000 operators, 300,000 statements, 60,000 operators in a statement, 16 operations in a cursor, names of 1,024 bytes, a 16 MiB companion, 3,000,000 expression references or 64 MiB of their names in a statement, 10,000 entries, folders of 100,000 entries), analyzes each plan first in a child process and refuses one whose analysis takes more than 120 s or three fifths of the 3 GiB memory ceiling, keeps at most a quarter of that ceiling of plans in memory (a folder of many small plans can reach it before its size suggests: a small plan weighs up to about 8 times its file) and at most 10,000 entries, stops itself past the ceiling, and skips symbolic links in folders (the settings file, read from your own configuration directory, is not guarded the same way: keep that directory private). On a shared machine any account can reach the local port: keep the printed URL to yourself.
+
+The ceiling is 3 GiB, or the value of `SPA_MEMORY_CEILING_MB` (from 128 to 1,048,576, in MiB). A tool that passes it prints the plan it was loading and exits with status 3. While many plans are held, the memory reserve can refuse a large legitimate plan for now: the message says so, and Reload tries again once memory is free. A 64 MiB batch of more than 300,000 statements is refused by the statement limit. On a 50 MB plan made of the corpus statements, `-format text` and `-format json` each took about 7 to 8 s and 450 MB at most, the child analysis included.
+
+Out of scope:
+
+- Requests that carry the token are not limited in concurrency: only your browser has the token.
+- A folder whose parent another account can write, and hard links (see `fs.protected_hardlinks` on Linux).
+- The time a load may take is up to the child's 120 s plus the parent's own load, so a folder of N such plans delays the start by up to N times that. The per-request passes in the parent run without a deadline: the child measured them on the same bytes, but elapsed time also depends on the machine's load.
+- The load time read by statistics marking (statistics older than a threshold) can differ by the seconds between the child's load and the parent's, which changes one flag and no memory or time.
+- Engine detection of a file with another extension decodes it in the parent before the child runs: 64 MiB at most, about 240 MiB transient for ASCII text in UTF-16 and more for other text, one file at a time.
 
 ## Using the packages from Go
 
