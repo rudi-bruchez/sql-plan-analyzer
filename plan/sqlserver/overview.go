@@ -2,7 +2,6 @@ package sqlserver
 
 import (
 	"regexp"
-	"strconv"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 )
@@ -84,8 +83,8 @@ func computeOverview(st *plan.Statement) {
 }
 
 func parseNum(s string) *float64 {
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	f, ok := parseFinite(s)
+	if !ok {
 		return nil
 	}
 	return &f

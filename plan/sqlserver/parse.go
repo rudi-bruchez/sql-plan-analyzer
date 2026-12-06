@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -93,9 +94,33 @@ func (e *elem) str(name string) string {
 	return v
 }
 
+// MaxNumber is the largest absolute value a number read from a plan may have;
+// a larger one, NaN and the infinities are read as absent. Sums of at most
+// MaxElements (2.5e6) such values stay below 1e37, ratios of such sums below
+// 1e67 and products below 1e74, all finite in float64 (max 1.8e308). Estimates
+// and costs reach about 1e20 in the worst real plans seen, far below it.
+const MaxNumber = 1e30
+
+// MinNumber is the smallest absolute value kept: a smaller non-zero one is
+// read as 0, so that a quotient by it cannot overflow (1e30 / 1e-30 = 1e60).
+const MinNumber = 1e-30
+
+// parseFinite reads s as a number inside the bounds; ok is false for text that
+// is not a number, NaN, an infinity or a value above MaxNumber.
+func parseFinite(s string) (f float64, ok bool) {
+	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || math.IsNaN(f) || math.Abs(f) > MaxNumber {
+		return 0, false
+	}
+	if math.Abs(f) < MinNumber {
+		f = 0
+	}
+	return f, true
+}
+
 func (e *elem) num(name string) float64 {
 	v, _ := e.attr(name)
-	f, _ := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	f, _ := parseFinite(v)
 	return f
 }
 
@@ -104,8 +129,8 @@ func (e *elem) numPtr(name string) *float64 {
 	if !ok {
 		return nil
 	}
-	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-	if err != nil {
+	f, ok := parseFinite(v)
+	if !ok {
 		return nil
 	}
 	return &f
