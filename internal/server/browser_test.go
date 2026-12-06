@@ -100,6 +100,25 @@ func TestHarmOpenBrowserFileRedirects(t *testing.T) {
 	}
 }
 
+func TestHarmOpenBrowserFailureRemovesDirectory(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	old := startProcess
+	startProcess = func(string, ...string) error { return os.ErrNotExist }
+	t.Cleanup(func() { startProcess = old })
+	_, cleanup, err := OpenBrowser(harmURL)
+	if err == nil {
+		t.Fatal("want the launcher error")
+	}
+	cleanup()
+	m, _ := filepath.Glob(filepath.Join(tmp, "sql-plan-analyzer-*"))
+	if len(m) != 0 {
+		t.Errorf("directory left behind after a failed start: %v", m)
+	}
+}
+
 func TestHarmOpenBrowserCleanup(t *testing.T) {
 	got := harmRecordLauncher(t)
 	_, cleanup, err := OpenBrowser(harmURL)

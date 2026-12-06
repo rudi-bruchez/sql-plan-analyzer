@@ -54,14 +54,14 @@ func OpenBrowser(url string) (name string, cleanup func(), err error) {
 }
 
 // browserCommand returns the launcher of the platform, given the page to
-// open. Windows' start takes an empty title first, or a quoted path is read
-// as the title.
+// open. Windows goes through rundll32, not cmd: Go quotes an argument only
+// when it holds a space, and cmd would split an unquoted path at & or ^.
 func browserCommand(target string) (string, []string) {
 	switch runtime.GOOS {
 	case "darwin":
 		return "open", []string{target}
 	case "windows":
-		return "cmd", []string{"/c", "start", "", target}
+		return "rundll32", []string{"url.dll,FileProtocolHandler", target}
 	default:
 		return "xdg-open", []string{target}
 	}
