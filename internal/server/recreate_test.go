@@ -147,8 +147,140 @@ func TestHarmFolderParentReplacedByLink(t *testing.T) {
 	if holdsSecret(r) || entryOf(t, r, "new.sqlplan") != nil {
 		t.Errorf("a plan of the linked directory was read: new.sqlplan listed %v", entryOf(t, r, "new.sqlplan") != nil)
 	}
-	if n := strings.Count(out.String(), "replaced by a link"); n != 1 {
-		t.Errorf("stderr says the link %d times, want once: %q", n, out)
+	if n := strings.Count(out.String(), "no longer leads to the folder first opened"); n != 1 {
+		t.Errorf("stderr says the folder moved %d times, want once: %q", n, out)
+	}
+}
+
+// TestHarmFolderParentSwappedInWindow: the parent is swapped for a link
+// between the check of the folder and its opening again, the folder having
+// moved to the link's target so that a path based open would find the very
+// folder just checked. The walk follows no link, so it is refused.
+func TestHarmFolderParentSwappedInWindow(t *testing.T) {
+	out := setWarnOut(t)
+	base := t.TempDir()
+	parent := filepath.Join(base, "P")
+	dir := filepath.Join(parent, "sub")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "q.sqlplan")
+	other := filepath.Join(base, "Q")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := newFolderRegistry(t)
+	if _, _, err := r.AddFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWatcher(r, dir)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secretPlan(t, filepath.Join(dir, "new.sqlplan"))
+	var swapped int
+	beforeReopen = func() {
+		swapped++
+		if err := os.Rename(dir, filepath.Join(other, "sub")); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := os.Remove(parent); err != nil {
+			t.Error(err)
+			return
+		}
+		symlink(t, other, parent)
+	}
+	t.Cleanup(func() { beforeReopen = nil })
+	for i := 0; i < 4; i++ {
+		w.Poll()
+	}
+	if swapped == 0 {
+		t.Fatal("the window was never reached")
+	}
+	if holdsSecret(r) || entryOf(t, r, "new.sqlplan") != nil {
+		t.Errorf("a plan was read through the parent link: new.sqlplan listed %v", entryOf(t, r, "new.sqlplan") != nil)
+	}
+	if n := strings.Count(out.String(), "no longer leads to the folder first opened"); n != 1 {
+		t.Errorf("stderr says the folder moved %d times, want once: %q", n, out)
+	}
+}
+
+// TestHarmFolderUnresolvedNeverReopened: when the path cannot be resolved
+// at the first open (a junction in a parent directory on Windows), the
+// folder still opens and is read, but is not opened again once recreated.
+func TestHarmFolderUnresolvedNeverReopened(t *testing.T) {
+	out := setWarnOut(t)
+	old := evalSymlinks
+	evalSymlinks = func(string) (string, error) { return "", errors.New("not a directory") }
+	t.Cleanup(func() { evalSymlinks = old })
+	dir := filepath.Join(t.TempDir(), "plans")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "a.sqlplan")
+	r := newFolderRegistry(t)
+	if _, _, err := r.AddFolder(dir); err != nil {
+		t.Fatalf("AddFolder: %v, want the folder opened", err)
+	}
+	if e := entryOf(t, r, "a.sqlplan"); e == nil || e.Plan == nil {
+		t.Fatalf("a.sqlplan: %+v, want it loaded", e)
+	}
+	w := NewWatcher(r, dir)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "b.sqlplan")
+	for i := 0; i < 4; i++ {
+		w.Poll()
+	}
+	if entryOf(t, r, "b.sqlplan") != nil {
+		t.Error("b.sqlplan of the recreated folder was read, want the folder not opened again")
+	}
+	if n := strings.Count(out.String(), "no longer leads to the folder first opened"); n != 1 {
+		t.Errorf("stderr says the folder moved %d times, want once: %q", n, out)
+	}
+}
+
+// TestHarmCommandLineLinkReplacedByDirectory: a folder first named through
+// a link, the link then replaced by a real directory, is not read again,
+// and stderr does not claim a link.
+func TestHarmCommandLineLinkReplacedByDirectory(t *testing.T) {
+	out := setWarnOut(t)
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	copyPlan(t, "lab/panel1/row_serial.sqlplan", real, "a.sqlplan")
+	dir := filepath.Join(base, "L")
+	symlink(t, real, dir)
+	r := newFolderRegistry(t)
+	if _, _, err := r.AddFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWatcher(r, dir)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "b.sqlplan")
+	for i := 0; i < 4; i++ {
+		w.Poll()
+	}
+	if entryOf(t, r, "b.sqlplan") != nil {
+		t.Error("b.sqlplan of the new directory was read")
+	}
+	if strings.Contains(out.String(), "replaced by a link") || strings.Count(out.String(), "no longer leads") != 1 {
+		t.Errorf("stderr %q, want the moved notice once and no link notice", out)
 	}
 }
 
