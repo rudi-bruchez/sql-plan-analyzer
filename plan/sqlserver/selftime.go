@@ -39,6 +39,22 @@ func isBatch(n *plan.Node) bool {
 
 func hasCounters(n *plan.Node) bool { return len(n.Threads) > 0 }
 
+// lacksValue reports whether one of n's own threads has no value for key.
+// Only n's own thread list is read: an exchange and the branch below it run
+// on different threads by design (spec 8.1.1).
+func lacksValue(n *plan.Node, key counterKey) bool {
+	for _, t := range n.Threads {
+		v := t.ElapsedMs
+		if key == cpu {
+			v = t.CPUMs
+		}
+		if v == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func addInto(dst, src map[int]float64) {
 	for t, v := range src {
 		dst[t] += v
@@ -59,13 +75,24 @@ func addInto(dst, src map[int]float64) {
 //     value plus the contributions of its children by these same rules,
 //     so the zone stops at exchanges and row mode operators, whose
 //     contribution is added.
-func contribution(child *plan.Node, parentOwn map[int]float64, key counterKey) map[int]float64 {
+//
+// The second result is false when the contribution is unknown: an operator
+// it would add has counters but one of its own threads lacks the value for
+// key. Subtracting what is there would show the missing part as the
+// parent's own time.
+func contribution(child *plan.Node, parentOwn map[int]float64, key counterKey) (map[int]float64, bool) {
 	out := map[int]float64{}
 	switch {
 	case !hasCounters(child):
 		for _, c := range child.Children {
-			addInto(out, contribution(c, parentOwn, key))
+			v, ok := contribution(c, parentOwn, key)
+			if !ok {
+				return nil, false
+			}
+			addInto(out, v)
 		}
+	case lacksValue(child, key):
+		return nil, false
 	case child.Exchange:
 		for t, v := range threadValues(child, key) {
 			if p, ok := parentOwn[t]; ok {
@@ -76,31 +103,44 @@ func contribution(child *plan.Node, parentOwn map[int]float64, key counterKey) m
 	case isBatch(child):
 		addInto(out, threadValues(child, key))
 		for _, c := range child.Children {
-			addInto(out, contribution(c, parentOwn, key))
+			v, ok := contribution(c, parentOwn, key)
+			if !ok {
+				return nil, false
+			}
+			addInto(out, v)
 		}
 	default:
 		addInto(out, threadValues(child, key))
 	}
-	return out
+	return out, true
 }
 
 // selfPerThread returns the self values of n on each thread: own value for
 // batch mode, own minus the children's contributions floored at zero for row
-// mode. Exchanges and pass-through nodes are not handled here.
-func selfPerThread(n *plan.Node, key counterKey) map[int]float64 {
+// mode. Exchanges and pass-through nodes are not handled here. The second
+// result is false when the self values are unknown: n lacks the value on one
+// of its own threads, or a child's contribution is unknown.
+func selfPerThread(n *plan.Node, key counterKey) (map[int]float64, bool) {
+	if lacksValue(n, key) {
+		return nil, false
+	}
 	own := threadValues(n, key)
 	if isBatch(n) {
-		return own
+		return own, true
 	}
 	sub := map[int]float64{}
 	for _, c := range n.Children {
-		addInto(sub, contribution(c, own, key))
+		v, ok := contribution(c, own, key)
+		if !ok {
+			return nil, false
+		}
+		addInto(sub, v)
 	}
 	self := map[int]float64{}
 	for t, v := range own {
 		self[t] = max(v-sub[t], 0)
 	}
-	return self
+	return self, true
 }
 
 // aggregateElapsed is the maximum over worker threads (threads other than
@@ -194,21 +234,35 @@ func computeSelfTimes(st *plan.Statement) {
 				if st.ElapsedMs != nil {
 					capped = min(m, *st.ElapsedMs)
 				}
+				// Unknown when the exchange or its branch lacks the
+				// elapsed time on one of their own threads.
+				known := !lacksValue(n, elapsed)
 				sub := map[int]float64{}
 				for _, c := range n.Children {
-					addInto(sub, contribution(c, ownElapsed, elapsed))
+					v, ok := contribution(c, ownElapsed, elapsed)
+					if !ok {
+						known = false
+						break
+					}
+					addInto(sub, v)
 				}
-				if cm, ok := maxValue(sub); ok && capped-cm > 0 {
+				if cm, ok := maxValue(sub); known && ok && capped-cm > 0 {
 					w := capped - cm
 					n.UnexplainedExchangeWaitMs = &w
 					n.ExchangeWaitListed = st.ElapsedMs != nil && *st.ElapsedMs > 0 && w > unexplainedWaitShare**st.ElapsedMs
 				}
 			}
-			n.SelfCPUMs = sumValues(threadValues(n, cpu))
+			if !lacksValue(n, cpu) {
+				n.SelfCPUMs = sumValues(threadValues(n, cpu))
+			}
 			continue
 		}
-		n.SelfElapsedMs = aggregateElapsed(selfPerThread(n, elapsed))
-		n.SelfCPUMs = sumValues(selfPerThread(n, cpu))
+		if per, ok := selfPerThread(n, elapsed); ok {
+			n.SelfElapsedMs = aggregateElapsed(per)
+		}
+		if per, ok := selfPerThread(n, cpu); ok {
+			n.SelfCPUMs = sumValues(per)
+		}
 	}
 
 	// Rounding tolerance: 1 ms per operator of the statement.

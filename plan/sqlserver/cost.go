@@ -102,7 +102,12 @@ func computeCosts(st *plan.Statement) {
 	// In a parallel plan branches overlap and no counter gives it.
 	if times && serial {
 		for _, n := range st.Nodes {
-			v := aggregateElapsed(contribution(n, map[int]float64{}, elapsed))
+			// An unknown contribution leaves the segment elapsed nil.
+			per, ok := contribution(n, map[int]float64{}, elapsed)
+			if !ok {
+				continue
+			}
+			v := aggregateElapsed(per)
 			if v != nil && st.ElapsedMs != nil {
 				*v = min(*v, *st.ElapsedMs)
 			}
@@ -214,10 +219,11 @@ func segments(n *plan.Node, times, actual bool) {
 // computeShares fills the measured shares of a statement with operator times
 // (spec 8.1.5). CPU: self CPU over CpuTime when the statement has it and its
 // counters are consistent, else over the sum of self CPU. I/O: logical reads
-// over the sum of logical reads. A node with counters but no value of that
-// kind (an exchange has no reads) has a share of 0; a node without counters
-// has none. A zero denominator gives no share at all, never 0 %. The combined
-// share is the mean of the shares the node has.
+// over the sum of logical reads. A node with counters but no reads (an
+// exchange has none) has an I/O share of 0; a node without counters has
+// none. A node whose self CPU is unknown (nil) has no CPU share, never a
+// measured 0 %. A zero denominator gives no share at all, never 0 %. The
+// combined share is the mean of the shares the node has.
 func computeShares(st *plan.Statement) {
 	var cpuDen, ioDen float64
 	if st.CPUMs != nil && !st.CountersInconsistent {
@@ -236,8 +242,8 @@ func computeShares(st *plan.Statement) {
 			continue
 		}
 		var shares []float64
-		if cpuDen > 0 {
-			n.CPUShare = ptr(val(n.SelfCPUMs) / cpuDen)
+		if cpuDen > 0 && n.SelfCPUMs != nil {
+			n.CPUShare = ptr(*n.SelfCPUMs / cpuDen)
 			shares = append(shares, *n.CPUShare)
 		}
 		if ioDen > 0 {

@@ -325,7 +325,7 @@ func TestRuleIsolation(t *testing.T) {
 			t.Errorf("Hash Match self elapsed %s, CPU %s; want 30 and 35", show(hm.SelfElapsedMs), show(hm.SelfCPUMs))
 		}
 		own := map[int]float64{1: 100, 2: 100}
-		got := contribution(mustNode(t, st, 1), own, elapsed)
+		got, _ := contribution(mustNode(t, st, 1), own, elapsed)
 		if got[1] != 100 || got[2] != 40 {
 			t.Errorf("contribution of the exchange = %v, want map[1:100 2:40] (150 capped at 100 on t1)", got)
 		}
@@ -482,5 +482,127 @@ func TestUnattributedCPUListed(t *testing.T) {
 	// Inconsistent counters: never listed.
 	if st := statementByID(t, "corpus/spilltotempdb.sqlplan", 1); st.CountersInconsistent && st.UnattributedCPUListed {
 		t.Errorf("spilltotempdb: inconsistent counters but the unattributed CPU is listed")
+	}
+}
+
+// rawOp writes a RelOp whose RunTimeCountersPerThread elements carry the
+// given attributes verbatim, so a test can leave out a time counter. No
+// threads means no RunTimeInformation (a pass-through operator).
+func rawOp(id int, physicalOp string, threads []string, children ...string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `<RelOp NodeId="%d" PhysicalOp="%s" LogicalOp="%s" EstimatedExecutionMode="Row" EstimateRows="1" EstimatedTotalSubtreeCost="1">`, id, physicalOp, physicalOp)
+	if len(threads) > 0 {
+		b.WriteString("<RunTimeInformation>")
+		for _, t := range threads {
+			fmt.Fprintf(&b, `<RunTimeCountersPerThread %s ActualExecutionMode="Row"/>`, t)
+		}
+		b.WriteString("</RunTimeInformation>")
+	}
+	elem := "Generic"
+	if physicalOp == "Parallelism" {
+		elem = "Parallelism"
+	}
+	fmt.Fprintf(&b, "<%s>%s</%s></RelOp>", elem, strings.Join(children, ""), elem)
+	return b.String()
+}
+
+// timed is a thread with both time counters; untimed has rows only.
+func timed(thread int, ms int) string {
+	return fmt.Sprintf(`Thread="%d" ActualRows="1" ActualExecutions="1" ActualElapsedms="%d" ActualCPUms="%d"`, thread, ms, ms)
+}
+
+func untimed(thread int) string {
+	return fmt.Sprintf(`Thread="%d" ActualRows="1" ActualExecutions="1"`, thread)
+}
+
+// TestHarmSelfTimeChildWithoutTime: a child with counters but no time
+// counter leaves the parent's self time unknown, not equal to its whole
+// cumulative value.
+func TestHarmSelfTimeChildWithoutTime(t *testing.T) {
+	st := syntheticTimes(t, rawOp(0, "Sort", []string{timed(0, 1000)},
+		rawOp(1, "Table Scan", []string{untimed(0)})), 1000, 1000)
+	n := mustNode(t, st, 0)
+	if n.SelfElapsedMs != nil || n.SelfCPUMs != nil {
+		t.Errorf("Sort self elapsed %s, CPU %s; want nil and nil", show(n.SelfElapsedMs), show(n.SelfCPUMs))
+	}
+	if st.CountersInconsistent {
+		t.Error("CountersInconsistent = true, want false")
+	}
+}
+
+// TestHarmSelfTimeThroughPassThrough: the same through a Compute Scalar
+// without counters.
+func TestHarmSelfTimeThroughPassThrough(t *testing.T) {
+	st := syntheticTimes(t, rawOp(0, "Sort", []string{timed(0, 1000)},
+		rawOp(1, "Compute Scalar", nil,
+			rawOp(2, "Table Scan", []string{untimed(0)}))), 1000, 1000)
+	n := mustNode(t, st, 0)
+	if n.SelfElapsedMs != nil || n.SelfCPUMs != nil {
+		t.Errorf("Sort self elapsed %s, CPU %s; want nil and nil", show(n.SelfElapsedMs), show(n.SelfCPUMs))
+	}
+	if st.CountersInconsistent {
+		t.Error("CountersInconsistent = true, want false")
+	}
+}
+
+// TestHarmSelfTimePartialThreads: a child with the time on thread 1 and
+// not on thread 2 leaves the parent's self elapsed unknown.
+func TestHarmSelfTimePartialThreads(t *testing.T) {
+	st := synthetic(t, rawOp(0, "Parallelism", []string{timed(0, 1000)},
+		rawOp(1, "Sort", []string{timed(1, 800), timed(2, 800)},
+			rawOp(2, "Table Scan", []string{timed(1, 300), untimed(2)}))))
+	n := mustNode(t, st, 1)
+	if n.SelfElapsedMs != nil {
+		t.Errorf("Sort self elapsed %s, want nil", show(n.SelfElapsedMs))
+	}
+}
+
+// TestHarmSelfTimeExchangeWait: the wait of a Gather Streams is not computed
+// from the threads of its child that have a time.
+func TestHarmSelfTimeExchangeWait(t *testing.T) {
+	st := synthetic(t, rawOp(0, "Parallelism", []string{timed(1, 1000), timed(2, 1000)},
+		rawOp(1, "Table Scan", []string{timed(1, 400), untimed(2)})))
+	n := mustNode(t, st, 0)
+	if n.UnexplainedExchangeWaitMs != nil {
+		t.Errorf("UnexplainedExchangeWaitMs = %s, want nil", show(n.UnexplainedExchangeWaitMs))
+	}
+}
+
+// TestHarmSelfTimeOwnPartialThreads: an operator lacking the time on one of
+// its own threads has no self time.
+func TestHarmSelfTimeOwnPartialThreads(t *testing.T) {
+	st := synthetic(t, rawOp(0, "Table Scan", []string{timed(1, 400), untimed(2)}))
+	n := mustNode(t, st, 0)
+	if n.SelfElapsedMs != nil || n.SelfCPUMs != nil {
+		t.Errorf("scan self elapsed %s, CPU %s; want nil and nil", show(n.SelfElapsedMs), show(n.SelfCPUMs))
+	}
+}
+
+// TestHarmShareNilWhenUnknown: an unknown self CPU gives no CPU share, not a
+// measured 0 %.
+func TestHarmShareNilWhenUnknown(t *testing.T) {
+	st := synthetic(t, rawOp(0, "Concatenation", nil,
+		rawOp(1, "Table Scan", []string{timed(1, 400), untimed(2)}),
+		rawOp(2, "Table Scan", []string{timed(1, 500), timed(2, 500)})))
+	first, second := mustNode(t, st, 1), mustNode(t, st, 2)
+	if first.CPUShare != nil {
+		t.Errorf("first scan CPUShare = %s, want nil", show(first.CPUShare))
+	}
+	if first.CombinedShare != nil {
+		t.Errorf("first scan CombinedShare = %s, want nil (no I/O share either)", show(first.CombinedShare))
+	}
+	if second.CPUShare == nil {
+		t.Error("second scan CPUShare = nil, want a value")
+	}
+}
+
+// TestHarmSelfTimeUnchanged: with every time counter present the self time
+// is the parent's minus the child's, as before.
+func TestHarmSelfTimeUnchanged(t *testing.T) {
+	st := synthetic(t, rawOp(0, "Sort", []string{timed(0, 1000)},
+		rawOp(1, "Table Scan", []string{timed(0, 400)})))
+	n := mustNode(t, st, 0)
+	if !near(n.SelfElapsedMs, 600, 0.01) || !near(n.SelfCPUMs, 600, 0.01) {
+		t.Errorf("Sort self elapsed %s, CPU %s; want 600 and 600", show(n.SelfElapsedMs), show(n.SelfCPUMs))
 	}
 }
