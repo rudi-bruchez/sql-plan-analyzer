@@ -4,6 +4,7 @@ package sqlserver
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"regexp"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -11,6 +12,64 @@ import (
 
 // MaxPlanBytes is the largest plan file read (spec section 6).
 const MaxPlanBytes = 64 << 20
+
+// ErrLimit is wrapped by Read when a plan passes one of the limits below.
+// The error names the limit and its value.
+var ErrLimit = errors.New("plan over a size limit")
+
+// Limits on what one plan file may hold. Each is sized against the corpus
+// (the 128 files under testdata/plans/sqlserver, measured 6 December 2026)
+// and against the densest legitimate plan that fits in MaxPlanBytes, so that
+// a real plan never meets one while a crafted one cannot make the tree or
+// the model grow without bound.
+const (
+	// MaxElements is the number of XML elements in the file. Corpus
+	// maximum 7,872; a legitimate 64 MiB plan at the corpus's densest 34
+	// bytes per element holds at most about 1,970,000.
+	MaxElements = 2_500_000
+	// MaxAttributes is the number of attributes in the file, reachable only
+	// spread over at least 400 elements (see MaxAttributesPerElement).
+	// Corpus maximum 21,533. The densest element kind decides:
+	// RunTimeCountersPerThread start tags run at 20.6 to 22.4 bytes per
+	// attribute, so a high-DOP actual plan of 64 MiB holds at most about
+	// 3,260,000, and this leaves 23 %.
+	MaxAttributes = 4_000_000
+	// MaxAttributeValue is the length in bytes of one attribute value.
+	// Corpus maximum 3,999; a 60 MB StatementText measured minutes and
+	// 2.4 GB in companion matching.
+	MaxAttributeValue = 4 << 20
+	// MaxDepth is the XML nesting depth, about 500 nested operators.
+	// Corpus maximum 93 levels, 42 nested RelOp.
+	MaxDepth = 1024
+	// MaxOperators is the number of RelOp elements in the file. Corpus
+	// maximum 125; a legitimate 64 MiB plan holds about 54,400 at the
+	// corpus's densest 1,236 bytes per RelOp, and about 181,000 made of
+	// one-operator statements of about 370 bytes each.
+	MaxOperators = 200_000
+	// MaxStatements is the number of statements of the model, each cursor
+	// operation counting as one. Corpus maximum 42; a legitimate 64 MiB
+	// plan at the corpus's densest 243 bytes per statement holds about
+	// 276,000.
+	MaxStatements = 300_000
+	// MaxOperatorsPerStatement is the number of nodes of one statement.
+	// Corpus maximum 125; a legitimate single-statement 64 MiB plan at
+	// 1,236 bytes per RelOp holds about 54,400.
+	MaxOperatorsPerStatement = 60_000
+	// MaxCursorOperations is the number of Operation elements under all the
+	// CursorPlans of one StmtCursor. Each operation copies all the cursor's
+	// attributes into a statement of its own, so this bounds the copies.
+	// Corpus maximum one CursorPlan of 2 operations.
+	MaxCursorOperations = 16
+	// MaxAttributesPerElement is the number of attributes of one start tag,
+	// checked by the prescan before encoding/xml decodes the tag whole
+	// (13,000,000 attributes on one element measured 1.8 GB of heap).
+	// Corpus maximum 20.
+	MaxAttributesPerElement = 10_000
+	// MaxNameLength is the length in bytes of an element or attribute name,
+	// checked by the prescan; it bounds every copy of a name the builder
+	// makes. Corpus maximum 37.
+	MaxNameLength = 1_024
+)
 
 var prolog = regexp.MustCompile(`(?s)^\s*<\?xml.*?\?>`)
 

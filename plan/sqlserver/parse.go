@@ -40,6 +40,9 @@ func Read(r io.Reader, source string) (*plan.Plan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
 	}
+	if err := prescan(text); err != nil {
+		return nil, fmt.Errorf("%s: %w", source, err)
+	}
 	root, err := parseTree(text)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
@@ -49,7 +52,9 @@ func Read(r io.Reader, source string) (*plan.Plan, error) {
 	for _, seq := range root.all("BatchSequence") {
 		for _, batch := range seq.all("Batch") {
 			for _, stmts := range batch.all("Statements") {
-				b.statements(stmts, -1)
+				if err := b.statements(stmts, -1); err != nil {
+					return nil, fmt.Errorf("%s: %w", source, err)
+				}
 			}
 		}
 	}
@@ -144,12 +149,155 @@ func (e *elem) all(name string) []*elem {
 	return out
 }
 
+// limitError is a refusal by one of the limits: its message names the limit
+// and its value, and it wraps ErrLimit.
+type limitError struct{ msg string }
+
+func (e *limitError) Error() string { return e.msg }
+func (e *limitError) Unwrap() error { return ErrLimit }
+
+func overLimit(format string, args ...any) error {
+	return &limitError{msg: fmt.Sprintf(format, args...)}
+}
+
+// prescan reads the markup of the decoded text once, before encoding/xml
+// decodes it, and refuses a start tag with more than MaxAttributesPerElement
+// attributes or a name longer than MaxNameLength. encoding/xml decodes a
+// start tag whole before any count can refuse it, so this is the only place
+// that bounds what one tag allocates. It skips comments, CDATA sections,
+// processing instructions, end tags and the text between tags, and reads a
+// quoted value (either quote) to its matching quote before it looks for the
+// end of the tag, so neither SQL text nor a raw ">" in a value is counted.
+// A declaration such as <!DOCTYPE, whose internal subset can hide quotes and
+// comments from this scanner, is refused: a showplan has none. The scan
+// stops at the root's end tag, as parseTree does, and at the first markup it
+// cannot read, which encoding/xml then reports as invalid XML.
+func prescan(text []byte) error {
+	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+	nameEnd := func(j int) int {
+		for j < len(text) {
+			switch c := text[j]; {
+			case isSpace(c), c == '=', c == '/', c == '>', c == '<', c == '"', c == '\'':
+				return j
+			}
+			j++
+		}
+		return j
+	}
+	skipSpace := func(j int) int {
+		for j < len(text) && isSpace(text[j]) {
+			j++
+		}
+		return j
+	}
+	// skipTo returns the index after the first end found from j, or -1.
+	skipTo := func(j int, end string) int {
+		k := bytes.Index(text[j:], []byte(end))
+		if k < 0 {
+			return -1
+		}
+		return j + k + len(end)
+	}
+	depth := 0
+	i := 0
+	for i < len(text) {
+		lt := bytes.IndexByte(text[i:], '<')
+		if lt < 0 {
+			return nil
+		}
+		i += lt
+		rest := text[i:]
+		switch {
+		case bytes.HasPrefix(rest, []byte("<!--")):
+			i = skipTo(i+4, "-->")
+		case bytes.HasPrefix(rest, []byte("<![CDATA[")):
+			i = skipTo(i+9, "]]>")
+		case bytes.HasPrefix(rest, []byte("<!")):
+			j := nameEnd(i + 2)
+			decl := text[i+2 : min(j, i+2+32)]
+			return overLimit("plan holding a <!%s declaration, refused: a showplan has none", decl)
+		case bytes.HasPrefix(rest, []byte("<?")):
+			i = skipTo(i+2, "?>")
+		case bytes.HasPrefix(rest, []byte("</")):
+			i = skipTo(i+2, ">")
+			depth--
+			if depth <= 0 {
+				return nil
+			}
+		default:
+			j := nameEnd(i + 1)
+			if j-(i+1) > MaxNameLength {
+				return overLimit("plan holding an element name over the %d-byte name length limit, refused", MaxNameLength)
+			}
+			if j == i+1 {
+				return nil
+			}
+			attrs := 0
+		tag:
+			for {
+				j = skipSpace(j)
+				if j >= len(text) {
+					return nil
+				}
+				switch text[j] {
+				case '>':
+					j++
+					depth++
+					break tag
+				case '/':
+					if j+1 < len(text) && text[j+1] == '>' {
+						j += 2
+						if depth == 0 {
+							return nil
+						}
+						break tag
+					}
+					return nil
+				}
+				start := j
+				j = nameEnd(j)
+				if j == start {
+					return nil
+				}
+				if j-start > MaxNameLength {
+					return overLimit("plan holding an attribute name over the %d-byte name length limit, refused", MaxNameLength)
+				}
+				j = skipSpace(j)
+				if j >= len(text) || text[j] != '=' {
+					return nil
+				}
+				j = skipSpace(j + 1)
+				if j >= len(text) || (text[j] != '"' && text[j] != '\'') {
+					return nil
+				}
+				k := bytes.IndexByte(text[j+1:], text[j])
+				if k < 0 {
+					return nil
+				}
+				j += 1 + k + 1
+				attrs++
+				if attrs > MaxAttributesPerElement {
+					return overLimit("plan over the %d attributes per element limit, refused", MaxAttributesPerElement)
+				}
+			}
+			i = j
+		}
+		if i < 0 {
+			return nil
+		}
+	}
+	return nil
+}
+
 // parseTree reads the XML into an elem tree. It fails with ErrNotShowplan
-// when the root element is not ShowPlanXML or there is no element.
+// when the root element is not ShowPlanXML or there is no element. It counts
+// elements, attributes, depth and RelOp elements, checks each attribute
+// value's length as it reads, and stops at the first limit passed.
 func parseTree(text []byte) (*elem, error) {
 	dec := xml.NewDecoder(bytes.NewReader(text))
 	var stack []*elem
 	var root *elem
+	elements, attributes, operators := 0, 0, 0
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -166,6 +314,28 @@ func parseTree(text []byte) (*elem, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			elements++
+			if elements > MaxElements {
+				return nil, overLimit("plan over the %d element limit, refused", MaxElements)
+			}
+			if len(stack)+1 > MaxDepth {
+				return nil, overLimit("plan over the %d nesting depth limit, refused", MaxDepth)
+			}
+			attributes += len(t.Attr)
+			if attributes > MaxAttributes {
+				return nil, overLimit("plan over the %d attribute limit, refused", MaxAttributes)
+			}
+			for _, a := range t.Attr {
+				if len(a.Value) > MaxAttributeValue {
+					return nil, overLimit("plan holding an attribute value over the 4 MiB limit (%d bytes), refused", MaxAttributeValue)
+				}
+			}
+			if t.Name.Local == "RelOp" {
+				operators++
+				if operators > MaxOperators {
+					return nil, overLimit("plan over the %d operator (RelOp) limit, refused", MaxOperators)
+				}
+			}
 			e := &elem{name: t.Name.Local, attrs: t.Copy().Attr}
 			if root == nil {
 				if e.name != "ShowPlanXML" {
@@ -203,18 +373,36 @@ type builder struct {
 }
 
 // statements reads the statement elements of a Statements element.
-func (b *builder) statements(stmts *elem, parent int) {
+func (b *builder) statements(stmts *elem, parent int) error {
 	for _, c := range stmts.kids {
 		if !strings.HasPrefix(c.name, "Stmt") {
 			continue
 		}
-		st := b.statement(c, c.name, parent)
+		if c.name == "StmtCursor" {
+			// Each operation copies all the cursor's attributes: count them
+			// across the CursorPlans before building any.
+			ops := 0
+			for _, cp := range c.all("CursorPlan") {
+				ops += len(cp.all("Operation"))
+			}
+			if ops > MaxCursorOperations {
+				return overLimit("plan over the %d cursor operations limit (one cursor holds %d), refused", MaxCursorOperations, ops)
+			}
+		}
+		st, err := b.statement(c, c.name, parent)
+		if err != nil {
+			return err
+		}
 		switch c.name {
 		case "StmtCond":
-			b.queryPlan(st, c.child("Condition").child("QueryPlan"))
+			if err := b.queryPlan(st, c.child("Condition").child("QueryPlan")); err != nil {
+				return err
+			}
 			for _, branch := range []string{"Then", "Else"} {
 				for _, s := range c.child(branch).all("Statements") {
-					b.statements(s, st.Index)
+					if err := b.statements(s, st.Index); err != nil {
+						return err
+					}
 				}
 			}
 		case "StmtCursor":
@@ -222,28 +410,42 @@ func (b *builder) statements(stmts *elem, parent int) {
 			// its cursor plan is a statement of its own under it.
 			for _, cp := range c.all("CursorPlan") {
 				for _, op := range cp.all("Operation") {
-					os := b.statement(c, "CursorOperation", st.Index)
+					os, err := b.statement(c, "CursorOperation", st.Index)
+					if err != nil {
+						return err
+					}
 					os.Text = op.str("OperationType")
 					os.TextTruncated = false
-					b.queryPlan(os, op.child("QueryPlan"))
+					if err := b.queryPlan(os, op.child("QueryPlan")); err != nil {
+						return err
+					}
 				}
 			}
 		default:
-			b.queryPlan(st, c.child("QueryPlan"))
+			if err := b.queryPlan(st, c.child("QueryPlan")); err != nil {
+				return err
+			}
 			// Nested calls: statements of a procedure or function called by this one.
 			for _, k := range c.kids {
 				if k.name == "StoredProc" || k.name == "UDF" {
 					for _, s := range k.all("Statements") {
-						b.statements(s, st.Index)
+						if err := b.statements(s, st.Index); err != nil {
+							return err
+						}
 					}
 				}
 			}
 		}
 	}
+	return nil
 }
 
-// statement appends a statement read from the attributes of el.
-func (b *builder) statement(el *elem, kind string, parent int) *plan.Statement {
+// statement appends a statement read from the attributes of el. It refuses
+// the plan past MaxStatements.
+func (b *builder) statement(el *elem, kind string, parent int) (*plan.Statement, error) {
+	if len(b.p.Statements) >= MaxStatements {
+		return nil, overLimit("plan over the %d statement limit, refused", MaxStatements)
+	}
 	st := plan.NewStatement()
 	st.Index = len(b.p.Statements)
 	st.ParentIndex = parent
@@ -268,7 +470,7 @@ func (b *builder) statement(el *elem, kind string, parent int) *plan.Statement {
 	st.AutoParameterized = st.ParameterizationType == "2" || (!hasType && st.ParameterizedText != "")
 	b.statementAttributes(st, el)
 	b.p.Statements = append(b.p.Statements, st)
-	return st
+	return st, nil
 }
 
 // statementAttributes keeps what the Overview's Compilation group shows
@@ -309,9 +511,9 @@ func (b *builder) statementAttributes(st *plan.Statement, el *elem) {
 
 // queryPlan reads a QueryPlan element (nil allowed) into the statement: its
 // statement-level values and its operator tree, then the plan type.
-func (b *builder) queryPlan(st *plan.Statement, qp *elem) {
+func (b *builder) queryPlan(st *plan.Statement, qp *elem) error {
 	if qp == nil {
-		return
+		return nil
 	}
 	b.qps[st] = qp
 	// The QueryPlan attributes are kept as statement attributes, named
@@ -399,7 +601,9 @@ func (b *builder) queryPlan(st *plan.Statement, qp *elem) {
 	st.MissingIndexes = append(st.MissingIndexes, readMissingIndexes(qp.child("MissingIndexes"))...)
 	b.runtime, b.times = false, false
 	if root := qp.child("RelOp"); root != nil {
-		b.relOp(st, root, nil)
+		if err := b.relOp(st, root, nil); err != nil {
+			return err
+		}
 	}
 	switch {
 	case b.times:
@@ -409,6 +613,7 @@ func (b *builder) queryPlan(st *plan.Statement, qp *elem) {
 	default:
 		st.Type = plan.PlanEstimated
 	}
+	return nil
 }
 
 // RelOp attributes mapped to typed Node fields; the others are kept in group Other.
@@ -438,8 +643,12 @@ var relOpNonOperator = map[string]bool{
 
 const groupOther = "Other"
 
-// relOp appends the node of el and, in pre-order, its descendants.
-func (b *builder) relOp(st *plan.Statement, el *elem, parent *plan.Node) {
+// relOp appends the node of el and, in pre-order, its descendants. It
+// refuses the plan past MaxOperatorsPerStatement nodes in st.
+func (b *builder) relOp(st *plan.Statement, el *elem, parent *plan.Node) error {
+	if len(st.Nodes) >= MaxOperatorsPerStatement {
+		return overLimit("plan over the %d operators per statement limit, refused", MaxOperatorsPerStatement)
+	}
 	n := plan.NewNode()
 	n.ID = int(el.num("NodeId"))
 	n.PhysicalOp = el.str("PhysicalOp")
@@ -500,8 +709,11 @@ func (b *builder) relOp(st *plan.Statement, el *elem, parent *plan.Node) {
 		}
 	}
 	for _, c := range childRelOps(el) {
-		b.relOp(st, c, n)
+		if err := b.relOp(st, c, n); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // operator reads the operator element of a RelOp (IndexScan, Hash, ...).
