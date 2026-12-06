@@ -3,7 +3,13 @@ package probe
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
+	"math"
 	"os"
+	"os/exec"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,8 +29,34 @@ func TestMain(m *testing.M) {
 			time.Sleep(3 * time.Second)
 		}
 	}
+	// A child of these tests is stopped only by its parent's kill, so
+	// that the tests see that kill.
+	noChildTimer = true
 	ChildMain()
+	if os.Getenv(testParentEnv) != "" {
+		testParent()
+	}
 	os.Exit(m.Run())
+}
+
+// testParentEnv makes the test binary act as a tool that starts a child on
+// the slow plan and dies, without calling Stop, once the child runs.
+const testParentEnv = "SPA_PROBE_TEST_PARENT"
+
+// testParent is that tool: it prints the child's process ID and exits.
+func testParent() {
+	Timeout = time.Minute
+	started = func(pid int) {
+		fmt.Println(pid)
+		// Die once the child has read its frame and is at work: dying
+		// earlier would end the child through its truncated input.
+		go func() {
+			time.Sleep(time.Second)
+			os.Exit(0)
+		}()
+	}
+	Check("slow.sqlplan", testplans.SlowPlan(), nil, plan.EngineSQLServer)
+	os.Exit(1)
 }
 
 // setTimeout sets Timeout for the test.
@@ -70,12 +102,15 @@ func TestHarmProbeAdmitsCorpus(t *testing.T) {
 }
 
 // TestHarmProbeTimeout: with a 1 s Timeout, the slow plan is refused with
-// an error naming 1 s, within 8 s.
+// an error naming 1 s, within 5 s: the child, which ignores its own timer
+// in these tests, is killed by Check.
 func TestHarmProbeTimeout(t *testing.T) {
 	setTimeout(t, time.Second)
 	data := testplans.SlowPlan()
 	var err error
-	testplans.WithinTime(t, 8*time.Second, func() {
+	// Under Timeout plus childGrace, and the child ignores its own timer
+	// (TestMain): only Check's kill can meet this bound.
+	testplans.WithinTime(t, 5*time.Second, func() {
 		_, err = Check("slow.sqlplan", data, nil, plan.EngineSQLServer)
 	})
 	if err == nil {
@@ -179,5 +214,117 @@ func TestHarmExtraCovers(t *testing.T) {
 	other := bytes.Replace(data, []byte(`"SLEEP"`), []byte(`"WAKE"`), 1)
 	if _, err := Check("wake.sqlplan", other, nil, plan.EngineSQLServer); err != nil {
 		t.Errorf("same plan without SLEEP: %v, want admitted", err)
+	}
+}
+
+// TestHarmProbeReserveOverflow: a child peak near the uint64 maximum does
+// not wrap around the sum with the tool's memory and pass the check.
+func TestHarmProbeReserveOverflow(t *testing.T) {
+	setReserve(t, func() (uint64, uint64) { return 5, 1 << 30 })
+	if !tight(math.MaxUint64) {
+		t.Error("peak 18446744073709551615 with 5 bytes held: not tight, want tight")
+	}
+	if tight(1 << 20) {
+		t.Error("peak 1 MiB with 5 bytes held under 1 GiB: tight, want room")
+	}
+}
+
+// TestHarmProbeFrameStrict: the child accepts the frame Check writes, and
+// refuses one whose companion flag is neither 0 nor 1, or which is
+// followed by more bytes.
+func TestHarmProbeFrameStrict(t *testing.T) {
+	good, err := io.ReadAll(frame("x.sqlplan", []byte("<a/>"), nil, plan.EngineSQLServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := readFrame(bytes.NewReader(good)); err != nil {
+		t.Fatalf("the frame Check writes: %v, want accepted", err)
+	}
+	flag2 := bytes.Clone(good)
+	flag2[len(flag2)-1] = 2
+	if _, _, _, _, err := readFrame(bytes.NewReader(flag2)); err == nil {
+		t.Error("companion flag 2: accepted, want refused")
+	}
+	junk := append(bytes.Clone(good), "trailing junk"...)
+	if _, _, _, _, err := readFrame(bytes.NewReader(junk)); err == nil {
+		t.Error("bytes after the frame: accepted, want refused")
+	}
+}
+
+// gone reports, within d, whether the process pid has ended (no longer
+// listed, or a zombie waiting for its reaper).
+func gone(pid int, d time.Duration) bool {
+	for end := time.Now().Add(d); ; {
+		st, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if err != nil {
+			return true
+		}
+		if f := strings.Fields(string(st[bytes.LastIndexByte(st, ')')+1:])); len(f) > 0 && f[0] == "Z" {
+			return true
+		}
+		if time.Now().After(end) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestHarmProbeStop: Stop kills the child in flight, which ignores its own
+// timer here, and Check refuses the plan at once.
+func TestHarmProbeStop(t *testing.T) {
+	setTimeout(t, time.Minute)
+	t.Cleanup(resetStop)
+	pids := make(chan int, 1)
+	started = func(pid int) { pids <- pid }
+	t.Cleanup(func() { started = nil })
+	done := make(chan error, 1)
+	go func() {
+		_, err := Check("slow.sqlplan", testplans.SlowPlan(), nil, plan.EngineSQLServer)
+		done <- err
+	}()
+	pid := <-pids
+	time.Sleep(200 * time.Millisecond)
+	Stop()
+	select {
+	case err := <-done:
+		if err == nil || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "stopping") {
+			t.Errorf("Check after Stop: %v, want the refusal naming stopping", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Check did not return within 2 s of Stop")
+	}
+	if runtime.GOOS == "linux" && !gone(pid, time.Second) {
+		if p, err := os.FindProcess(pid); err == nil {
+			p.Kill()
+		}
+		t.Errorf("child %d still running after Stop", pid)
+	}
+	if _, err := Check("e.sqlplan", []byte("<a/>"), nil, plan.EngineSQLServer); err == nil {
+		t.Error("Check after Stop: admitted, want refused")
+	}
+}
+
+// TestHarmProbeParentDeath: on Linux, a child whose tool dies without
+// calling Stop, a second after starting it, is killed by the kernel within
+// a second, long before it would finish the slow plan (about 6 s here).
+func TestHarmProbeParentDeath(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the parent-death signal is Linux only")
+	}
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), testParentEnv+"=1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("test parent: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatalf("test parent printed %q", out)
+	}
+	if !gone(pid, time.Second) {
+		if p, err := os.FindProcess(pid); err == nil {
+			p.Kill()
+		}
+		t.Errorf("child %d still running 1 s after its parent died", pid)
 	}
 }

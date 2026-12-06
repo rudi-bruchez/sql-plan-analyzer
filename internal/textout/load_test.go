@@ -266,3 +266,47 @@ func TestHarmDetectBounded(t *testing.T) {
 		t.Errorf("trailing text: engine %q, want none", got)
 	}
 }
+
+// TestHarmDetectBoundedToken: a string or a number of 60 MiB in a text
+// detected by content is refused before it is decoded, allocating under
+// 16 MiB; the PostgreSQL corpus files, named without their extension, are
+// still detected.
+func TestHarmDetectBoundedToken(t *testing.T) {
+	const size = 60 << 20
+	for _, c := range []struct {
+		name       string
+		head, tail string
+		fill       byte
+	}{
+		{"string", `[{"a":"`, `","Plan":{}}]`, 'x'},
+		{"number", `[{"a":`, `,"Plan":{}}]`, '1'},
+	} {
+		data := make([]byte, 0, size+len(c.head)+len(c.tail))
+		data = append(data, c.head...)
+		data = append(data, bytes.Repeat([]byte{c.fill}, size)...)
+		data = append(data, c.tail...)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		got := DetectEngine("x.txt", data)
+		runtime.ReadMemStats(&after)
+		if got != "" {
+			t.Errorf("%s of 60 MiB: engine %q, want none", c.name, got)
+		}
+		if alloc := after.TotalAlloc - before.TotalAlloc; alloc >= 16<<20 {
+			t.Errorf("%s of 60 MiB: %d bytes allocated, want under 16 MiB", c.name, alloc)
+		}
+	}
+	matches, err := filepath.Glob(filepath.Join("..", "..", "testdata", "plans", "postgres", "*", "*.json"))
+	if err != nil || len(matches) == 0 {
+		t.Fatalf("no PostgreSQL corpus file found: %v", err)
+	}
+	for _, f := range matches {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := DetectEngine("x.txt", data); got != plan.EnginePostgres {
+			t.Errorf("%s named x.txt: engine %q, want postgres", f, got)
+		}
+	}
+}

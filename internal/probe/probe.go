@@ -25,6 +25,7 @@ import (
 	"runtime/debug"
 	"runtime/metrics"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/memguard"
@@ -70,6 +71,11 @@ const maxEngineBytes = 64
 // the rest is discarded, so the child never blocks on a full pipe. The
 // child prints one line of two numbers, or one message.
 const outputCap = 64 << 10
+
+// noChildTimer turns off the child's own timer. It is false in production;
+// the tests of this package set it so that a child is stopped only by the
+// parent's kill, which a test can then see.
+var noChildTimer bool
 
 // Environment of the child.
 const (
@@ -139,7 +145,7 @@ func Check(name string, data, companion []byte, engine plan.Engine) (int64, erro
 		}
 	}
 	timeout, ceilingMB := Timeout, ChildCeilingMB
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(stopping(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe)
 	cmd.Env = append(os.Environ(),
@@ -152,8 +158,16 @@ func Check(name string, data, companion []byte, engine plan.Engine) (int64, erro
 	var stdout, stderr capped
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = childGrace
-	err := cmd.Run()
+	err := start(cmd)
+	if err == nil {
+		if started != nil {
+			started(cmd.Process.Pid)
+		}
+		err = cmd.Wait()
+	}
 	switch {
+	case errors.Is(ctx.Err(), context.Canceled):
+		return 0, refuse("plan refused: the tool is stopping")
 	case ctx.Err() == context.DeadlineExceeded:
 		return 0, refuse("plan refused: its analysis took longer than %d s", int(timeout/time.Second))
 	case err == nil:
@@ -189,7 +203,50 @@ func Check(name string, data, companion []byte, engine plan.Engine) (int64, erro
 // false when the watchdog is not running.
 func tight(peak uint64) bool {
 	held, ceiling := Reserve()
-	return ceiling > 0 && held+peak > ceiling*3/4
+	if ceiling == 0 {
+		return false
+	}
+	// Compared without a sum, which a peak near the uint64 maximum would
+	// overflow.
+	soft := ceiling * 3 / 4
+	return held > soft || peak > soft-held
+}
+
+// started, when set, is called with the child's process ID once it is
+// started. It is nil in production; tests use it to watch the child.
+var started func(pid int)
+
+// The context every child is started under: Stop cancels it, which kills
+// the children in flight and refuses any later Check.
+var (
+	stopMu     sync.Mutex
+	stopCtx    context.Context
+	stopCancel context.CancelFunc
+)
+
+func init() { resetStop() }
+
+// resetStop gives a fresh stop context (tests call it after Stop).
+func resetStop() {
+	stopMu.Lock()
+	defer stopMu.Unlock()
+	stopCtx, stopCancel = context.WithCancel(context.Background())
+}
+
+func stopping() context.Context {
+	stopMu.Lock()
+	defer stopMu.Unlock()
+	return stopCtx
+}
+
+// Stop kills every child in flight, on every platform, and makes every
+// later Check refuse its plan: main calls it when the tool stops, so that
+// no child outlives it. On Linux a child is also killed by the kernel when
+// the tool dies without calling Stop (startChild).
+func Stop() {
+	stopMu.Lock()
+	defer stopMu.Unlock()
+	stopCancel()
 }
 
 // frame is the child's input: the engine, the name, the data, each as a
@@ -256,10 +313,12 @@ func child(in io.Reader, out, errOut io.Writer) int {
 	if ms, err := strconv.ParseInt(os.Getenv(timeoutEnv), 10, 64); err == nil && ms > 0 {
 		limit = time.Duration(ms) * time.Millisecond
 	}
-	time.AfterFunc(limit+childGrace, func() {
-		fmt.Fprintln(errOut, "probe timer expired")
-		os.Exit(childExitTimer)
-	})
+	if !noChildTimer {
+		time.AfterFunc(limit+childGrace, func() {
+			fmt.Fprintln(errOut, "probe timer expired")
+			os.Exit(childExitTimer)
+		})
+	}
 	stop := memguard.Start(uint64(mb)<<20, func(msg string) {
 		fmt.Fprintln(errOut, msg)
 		os.Exit(childExitCeiling)
@@ -344,10 +403,20 @@ func readFrame(in io.Reader) (engine plan.Engine, name string, data, companion [
 	if _, err = io.ReadFull(in, flag[:]); err != nil {
 		return
 	}
-	if flag[0] == 1 {
+	switch flag[0] {
+	case 0:
+	case 1:
 		if companion, err = field("companion", sqlserver.MaxCompanionBytes); err != nil {
 			return
 		}
+	default:
+		err = fmt.Errorf("companion flag %d, want 0 or 1", flag[0])
+		return
+	}
+	// The frame must end here.
+	if _, e := io.ReadFull(in, flag[:]); e == nil {
+		err = errors.New("bytes after the frame")
+		return
 	}
 	return plan.Engine(e), string(nm), data, companion, nil
 }

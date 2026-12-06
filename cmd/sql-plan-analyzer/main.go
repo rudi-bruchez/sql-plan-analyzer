@@ -52,6 +52,7 @@ func main() {
 	textout.Admit = probe.Check
 	stop := memguard.Start(c, ceilingExit)
 	status := run(os.Args[1:], os.Stdout, os.Stderr)
+	probe.Stop()
 	stop()
 	exit(status)
 }
@@ -60,6 +61,8 @@ func main() {
 // which ceiling and what was being loaded.
 func ceilingExit(msg string) {
 	fmt.Fprintln(os.Stderr, msg)
+	// No child of probe.Check outlives the tool.
+	probe.Stop()
 	exit(exitCeiling)
 }
 
@@ -227,6 +230,9 @@ func serve(args []string, eng plan.Engine, port int, noBrowser, watch bool, stdo
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// An interrupt kills the child of a load in flight (the start-up loads
+	// run before Serve) and refuses the loads after it.
+	defer context.AfterFunc(ctx, probe.Stop)()
 	reg := server.NewRegistry(eng)
 	defer reg.Close()
 	watching := addArgs(ctx, reg, args, watch, stderr)

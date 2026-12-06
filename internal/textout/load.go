@@ -62,6 +62,9 @@ func DetectEngine(name string, data []byte) plan.Engine {
 // is not an array of objects, or whose first object closes without a Plan
 // key, is ruled out at that token, without reading further.
 func isPostgresJSON(text []byte) bool {
+	if longJSONToken(text, MaxJSONToken) {
+		return false
+	}
 	dec := json.NewDecoder(bytes.NewReader(text))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
 		return false
@@ -101,6 +104,51 @@ func isPostgresJSON(text []byte) bool {
 	}
 	_, err := dec.Token()
 	return err == io.EOF
+}
+
+// MaxJSONToken bounds the length in bytes of one string or other scalar in
+// a text whose engine is detected from its content: json.Decoder.Token
+// builds each one whole, and a 60 MiB string allocated 188 MiB before any
+// child process ran. EXPLAIN (FORMAT JSON) strings are names, expressions
+// and filters; the longest token of the PostgreSQL corpus files is 98
+// bytes (TestHarmDetectBoundedToken checks they are still detected).
+const MaxJSONToken = 1 << 20
+
+// longJSONToken reports whether text, read as JSON, holds a string or
+// another scalar longer than limit bytes. It scans the bytes without
+// allocating; it does not check the syntax, which the decoder does.
+func longJSONToken(text []byte, limit int) bool {
+	run := 0
+	inString, escaped := false, false
+	for _, c := range text {
+		switch {
+		case inString:
+			run++
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+				run = 0
+				continue
+			}
+		case c == '"':
+			inString, run = true, 0
+			continue
+		case c == '[' || c == ']' || c == '{' || c == '}' || c == ',' || c == ':' ||
+			c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			run = 0
+			continue
+		default:
+			run++
+		}
+		if run > limit {
+			return true
+		}
+	}
+	return false
 }
 
 // skipJSONValue reads the next value of dec token by token, counting the
