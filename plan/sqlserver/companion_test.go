@@ -255,15 +255,19 @@ func TestHarmCompanionUnmatched(t *testing.T) {
 	}
 }
 
-// TestHarmCompanionLongScript: 5,000 distinct statements matched in order
-// spend about the script's length once.
+// TestHarmCompanionLongScript: 5,000 distinct statements of about 1 KB
+// matched in order spend about the script's length once (about 5 MB);
+// charging each search the rest of the script would spend about 12 GB and
+// leave most of them unmatched.
 func TestHarmCompanionLongScript(t *testing.T) {
 	texts := make([]string, 5000)
 	for i := range texts {
-		texts[i] = "SELECT " + strconv.Itoa(i)
+		texts[i] = "SELECT " + strconv.Itoa(i) + ", '" + strings.Repeat("x", 1000) + "'"
 	}
 	p := textPlan(texts...)
-	res := ApplyCompanion(p, strings.Join(texts, ";\n"))
+	script := strings.Join(texts, ";\n")
+	t.Logf("script of %d bytes", len(script))
+	res := ApplyCompanion(p, script)
 	for i := range texts {
 		if s := statusOf(res, i); s != CompanionMatched {
 			t.Fatalf("statement %d: %q, want %q", i, s, CompanionMatched)

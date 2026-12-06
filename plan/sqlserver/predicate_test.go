@@ -119,3 +119,13 @@ func TestHarmBreakLinesIndentCapped(t *testing.T) {
 		}
 	}
 }
+
+// TestHarmFormatPredicateDeepParens: a predicate of 7,000 terms inside 33
+// parentheses would format to about nine times its length, every line
+// indented 66 spaces; past four times its length it comes back as written.
+func TestHarmFormatPredicateDeepParens(t *testing.T) {
+	raw := strings.Repeat("(", 33) + strings.Repeat("a=1 AND ", 7000) + "a=1" + strings.Repeat(")", 33)
+	if got := FormatPredicate(raw, nil); got != raw {
+		t.Errorf("formatted text of %d bytes for a raw predicate of %d, want it unchanged", len(got), len(raw))
+	}
+}

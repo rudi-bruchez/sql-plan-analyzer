@@ -612,3 +612,60 @@ func TestHarmFormatPredicatesManyObjects(t *testing.T) {
 		t.Errorf("last predicate formatted %q, want T16000.c=(1)", got)
 	}
 }
+
+// TestHarmJoinEdgesCap: 200 Nested Loops, each with the outer reference
+// [A].k, over 2,500 seeks of [B], each on its own column with a range
+// expression reading [A].k: 500,000 distinct edges, within the join work
+// budget. The join tab keeps MaxJoinEdges of them.
+func TestHarmJoinEdgesCap(t *testing.T) {
+	var sb strings.Builder
+	id := 0
+	const chain = 200
+	for i := 0; i < chain; i++ {
+		sb.WriteString(nestedLoopsOpen(id, `<ColumnReference Table="[A]" Column="k"/>`))
+		sb.WriteString(scanOf(id+1, `Table="[A]"`, "", `<ColumnReference Table="[A]" Column="k"/>`))
+		id += 2
+	}
+	sb.WriteString(`<RelOp NodeId="` + strconv.Itoa(id) + `" PhysicalOp="Concatenation" LogicalOp="Concatenation" EstimateRows="1"><OutputList/><Concat>`)
+	id++
+	for j := 0; j < 2500; j++ {
+		sb.WriteString(`<RelOp NodeId="` + strconv.Itoa(id) + `" PhysicalOp="Index Seek" LogicalOp="Index Seek" EstimateRows="1"><OutputList/><IndexScan><Object Table="[B]" Index="[i]"/><SeekPredicates><SeekPredicateNew><SeekKeys><Prefix ScanType="EQ"><RangeColumns><ColumnReference Table="[B]" Column="c` +
+			strconv.Itoa(j) + `"/></RangeColumns><RangeExpressions><ScalarOperator ScalarString="[A].[k]"><Identifier><ColumnReference Table="[A]" Column="k"/></Identifier></ScalarOperator></RangeExpressions></Prefix></SeekKeys></SeekPredicateNew></SeekPredicates></IndexScan></RelOp>`)
+		id++
+	}
+	sb.WriteString(`</Concat></RelOp>`)
+	sb.WriteString(strings.Repeat(nestedLoopsClose, chain))
+	p := readWithin(t, time.Minute, testplans.Showplan(testplans.Stmt(sb.String())))
+	if n := len(p.Statements[0].Tabs.Joins); n != MaxJoinEdges {
+		t.Errorf("%d join edges, want MaxJoinEdges (%d)", n, MaxJoinEdges)
+	}
+}
+
+// TestHarmExpressionReferencesOwn: a definition's references are those of
+// its own scalar operator, not those of the Compute Scalars nested in it
+// (three levels, each nested in a subquery of the one above).
+func TestHarmExpressionReferencesOwn(t *testing.T) {
+	var level func(i int) string
+	level = func(i int) string {
+		s := `<RelOp NodeId="` + strconv.Itoa(i) + `" PhysicalOp="Compute Scalar" LogicalOp="Compute Scalar" EstimateRows="1"><OutputList/><ComputeScalar><DefinedValues><DefinedValue><ColumnReference Column="E` +
+			strconv.Itoa(i) + `"/><ScalarOperator ScalarString="x"><Identifier><ColumnReference Column="R` + strconv.Itoa(i) + `"/></Identifier>`
+		if i < 2 {
+			s += `<Subquery Operation="EXISTS"><ScalarOperator>` + level(i+1) + `</ScalarOperator></Subquery>`
+		}
+		return s + `</ScalarOperator></DefinedValue></DefinedValues>` + testplans.ConstantScan(10+i) + `</ComputeScalar></RelOp>`
+	}
+	p, err := readPlan(testplans.Showplan(testplans.Stmt(level(0))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := map[string][]string{}
+	for _, e := range p.Statements[0].Tabs.Expressions {
+		refs[e.Name] = e.References
+	}
+	for i := 0; i < 3; i++ {
+		name, want := "E"+strconv.Itoa(i), []string{"R" + strconv.Itoa(i)}
+		if !reflect.DeepEqual(refs[name], want) {
+			t.Errorf("%s references %v, want %v", name, refs[name], want)
+		}
+	}
+}
