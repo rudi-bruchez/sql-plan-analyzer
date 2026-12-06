@@ -242,7 +242,8 @@ func OpenIn(root *os.Root, name string) (*os.File, error) {
 // opened as root: the file of the same base name with the extension .sql
 // (spec 9.8). A companion that is absent, or present but not a regular file
 // (a link, a FIFO), gives nil and no error, as when there is none; so does
-// one swapped between its check and its open. source is the plan's path,
+// one swapped between its check and its open. OpenIn is the check: a
+// separate Lstat here would only look at the name before the open. source is the plan's path,
 // for the messages. A companion over MaxCompanionBytes is refused with
 // sqlserver.ErrCompanionLimit.
 func CompanionIn(root *os.Root, name, source string) ([]byte, error) {
@@ -251,10 +252,6 @@ func CompanionIn(root *os.Root, name, source string) ([]byte, error) {
 		return nil, nil
 	}
 	cname := strings.TrimSuffix(name, ext) + ".sql"
-	st, err := root.Lstat(cname)
-	if err != nil || !st.Mode().IsRegular() {
-		return nil, nil
-	}
 	f, err := OpenIn(root, cname)
 	if err != nil {
 		return nil, nil
