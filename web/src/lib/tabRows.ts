@@ -4,6 +4,7 @@
 // parameters, missingIndexes or findings (plan/model.go); this file only
 // turns them into grid rows, lists joined as text.
 
+import { estRowsOf } from './format';
 import type { GridColumn } from './grid';
 import type { Statement } from './types';
 
@@ -17,7 +18,7 @@ export interface QueryColumnRow {
   alias: string;
   index: string;
   fromLookup: boolean;
-  estRows: number;
+  estRows: number | null;
 }
 
 export function queryColumnRows(st: Statement): QueryColumnRow[] {
@@ -29,7 +30,7 @@ export function queryColumnRows(st: Statement): QueryColumnRow[] {
     alias: c.alias,
     index: c.index,
     fromLookup: c.fromLookup,
-    estRows: c.estRows,
+    estRows: estRowsOf(c),
   }));
 }
 

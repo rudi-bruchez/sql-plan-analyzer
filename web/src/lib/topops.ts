@@ -4,6 +4,7 @@
 // Go marked as listed, segment rows with folding (a display choice), and the
 // indented rows of the plan tree.
 
+import { estRowsOf, estTotalRowsOf } from './format';
 import { filterRows, sortRows, type Dir, type GridColumn } from './grid';
 import type { Finding, Node, Statement } from './types';
 
@@ -203,9 +204,9 @@ function nodeRow(n: Node, kind: RowKind, spill: Set<number>, basis: CostBasis = 
     rowsRead: n.rowsRead,
     segmentReads: n.segmentReads,
     segmentSkips: n.segmentSkips,
-    estRows: n.estRows,
+    estRows: estRowsOf(n),
     estExecutions: n.estExecutions,
-    estTotalRows: n.estTotalRows,
+    estTotalRows: estTotalRowsOf(n),
     estRowsWithoutRowGoal: n.estRowsWithoutRowGoal,
     estRebinds: n.estRebinds,
     estRewinds: n.estRewinds,

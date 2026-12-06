@@ -695,7 +695,11 @@ func (b *builder) relOp(st *plan.Statement, el *elem, parent *plan.Node) error {
 	n.EstimatedMode = el.str("EstimatedExecutionMode")
 	n.Parallel = el.flag("Parallel")
 	n.Exchange = n.PhysicalOp == "Parallelism"
-	n.EstRows = el.num("EstimateRows")
+	if v := el.numPtr("EstimateRows"); v != nil {
+		n.EstRows = *v
+	} else {
+		n.EstRowsUnknown = true
+	}
 	n.EstRebinds = el.num("EstimateRebinds")
 	n.EstRewinds = el.num("EstimateRewinds")
 	n.AvgRowSize = el.num("AvgRowSize")
@@ -813,6 +817,7 @@ func (b *builder) threads(n *plan.Node, rti *elem) {
 	for _, t := range rti.all("RunTimeCountersPerThread") {
 		tc := plan.ThreadCounters{
 			Thread:          t.intAttr("Thread"),
+			RowsUnknown:     t.numPtr("ActualRows") == nil,
 			Rows:            t.num("ActualRows"),
 			Executions:      t.num("ActualExecutions"),
 			ElapsedMs:       t.numPtr("ActualElapsedms"),

@@ -42,6 +42,21 @@ export function ms(v: number | null): string {
   return Math.abs(v) >= 1000 ? `${base} (${human(Math.abs(v))})` : base;
 }
 
+/** An operator's estimated rows per execution; null when its EstimateRows could not be read. */
+export function estRowsOf(n: { estRows: number; estRowsUnknown?: boolean }): number | null {
+  return n.estRowsUnknown ? null : n.estRows;
+}
+
+/** An operator's estimated rows over all executions; null as for estRowsOf. */
+export function estTotalRowsOf(n: { estTotalRows: number; estRowsUnknown?: boolean }): number | null {
+  return n.estRowsUnknown ? null : n.estTotalRows;
+}
+
+/** A thread's actual rows; null when its ActualRows could not be read. */
+export function threadRows(t: { rows: number; rowsUnknown?: boolean }): number | null {
+  return t.rowsUnknown ? null : t.rows;
+}
+
 /** A count of rows, executions, reads: grouped, no unit. */
 export function count(v: number | null): string {
   if (absent(v)) return NA;

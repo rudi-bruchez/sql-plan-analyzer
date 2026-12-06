@@ -2,7 +2,7 @@
 // chosen for labels and colors, the edge value, the icon. Every value comes
 // from the API (types.ts); this file only picks, formats and scales.
 
-import { bytes, count, ms, NA, num, share } from './format';
+import { bytes, count, estTotalRowsOf, ms, NA, num, share } from './format';
 import type { Node, PlanType } from './types';
 
 /** The operator icons in public/icons, by file name without .png. */
@@ -298,7 +298,7 @@ export interface EdgeMetric {
 
 export const EDGE_METRICS: EdgeMetric[] = [
   { key: 'actualRows', label: 'Actual rows', value: (n) => n.actualTotalRows, format: count },
-  { key: 'estRows', label: 'Estimated rows', value: (n) => n.estTotalRows, format: count },
+  { key: 'estRows', label: 'Estimated rows', value: (n) => estTotalRowsOf(n), format: count },
   { key: 'dataSize', label: 'Data size (estimate)', value: (n) => n.dataBytes, format: bytes },
 ];
 

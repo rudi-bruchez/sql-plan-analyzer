@@ -146,7 +146,7 @@
                 </div>
               {/each}
               {#if g.threads?.length}
-                {@const maxRows = Math.max(...g.threads.map((t) => t.rows))}
+                {@const maxRows = Math.max(...g.threads.map((t) => t.rows ?? 0))}
                 {@const maxElapsed = Math.max(...g.threads.map((t) => t.elapsedMs ?? 0))}
                 <table class="threads" class:hot={marks.has('Per-thread counters')}>
                   <thead><tr><th>Thread</th><th>Rows</th><th>Elapsed</th><th>CPU</th><th>Reads</th></tr></thead>

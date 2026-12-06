@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bytes, ms, share } from './format';
+import { bytes, count, estRowsOf, estTotalRowsOf, ms, share, threadRows } from './format';
 
 describe('format', () => {
   it('writes milliseconds with grouping and a readable duration', () => {
@@ -21,5 +21,12 @@ describe('format', () => {
 
   it('writes n/a for a share that is not available, never 0 %', () => {
     expect(share(null)).toBe('n/a');
+  });
+
+  it('writes n/a for rows the plan gave unreadable, never 0', () => {
+    expect(count(estRowsOf({ estRows: 0, estRowsUnknown: true }))).toBe('n/a');
+    expect(count(estTotalRowsOf({ estTotalRows: 0, estRowsUnknown: true }))).toBe('n/a');
+    expect(count(threadRows({ rows: 0, rowsUnknown: true }))).toBe('n/a');
+    expect(count(estRowsOf({ estRows: 0 }))).toBe('0');
   });
 });

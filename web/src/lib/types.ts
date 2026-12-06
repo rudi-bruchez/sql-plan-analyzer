@@ -89,6 +89,8 @@ export interface Node {
   exchange: boolean;
 
   estRows: number;
+  /** EstimateRows could not be read: estRows and estTotalRows are 0 and shown as not available (format.estRowsOf). */
+  estRowsUnknown?: boolean;
   estExecutions: number;
   estTotalRows: number;
   actualTotalRows: number | null;
@@ -162,6 +164,8 @@ export interface Node {
 export interface ThreadCounters {
   thread: number;
   rows: number;
+  /** ActualRows could not be read: rows is 0 and shown as not available (format.threadRows). */
+  rowsUnknown?: boolean;
   executions: number;
   elapsedMs: number | null;
   cpuMs: number | null;
@@ -282,6 +286,7 @@ export interface QueryColumn {
   index: string;
   fromLookup: boolean;
   estRows: number;
+  estRowsUnknown?: boolean;
 }
 
 export interface JoinEdge {

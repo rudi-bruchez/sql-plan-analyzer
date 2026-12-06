@@ -5,7 +5,7 @@
 // busiest thread) and highlight() only maps those decisions to rows.
 
 import { factor } from './diagram';
-import { bytes, count, ms, NA, num, share } from './format';
+import { bytes, count, estRowsOf, estTotalRowsOf, ms, NA, num, share, threadRows } from './format';
 import { DEFAULT_COST_BASIS, costShare, type CostBasis } from './topops';
 import type { Finding, Node, Severity, Statement, StatementResponse } from './types';
 
@@ -45,7 +45,7 @@ export interface Prop {
 
 export interface ThreadRow {
   thread: number;
-  rows: number;
+  rows: number | null;
   elapsedMs: number | null;
   cpuMs: number | null;
   logicalReads: number | null;
@@ -145,12 +145,12 @@ export function groupProperties(n: Node, st: Statement, basis: CostBasis = DEFAU
     add('Summary', one('Self CPU', ['selfCpuMs'], ms(n.selfCpuMs), { note: 'measured' }));
     add('Summary', one('Actual %', ['cpuShare', 'ioShare', 'combinedShare'], share(costShare(n, basis, false)), { note: `measured, on ${BASIS_WORDS[basis]}` }));
     add('Summary', pair('Executions', ['executions'], count(n.estExecutions), count(n.executions)));
-    add('Summary', pair('Rows per execution', ['actualRowsPerExecution'], count(n.estRows), count(n.actualRowsPerExecution)));
+    add('Summary', pair('Rows per execution', ['actualRowsPerExecution'], count(estRowsOf(n)), count(n.actualRowsPerExecution)));
     add('Summary', one('Error factor', ['errorFactor'], factor(n.errorFactor)));
     add('Summary', one('Logical reads', ['logicalReads'], count(n.logicalReads)));
     add('Summary', one('Physical reads', ['physicalReads'], count(n.physicalReads)));
   } else {
-    add('Summary', one('Estimated rows per execution', ['estRows'], count(n.estRows)));
+    add('Summary', one('Estimated rows per execution', ['estRows'], count(estRowsOf(n))));
     add('Summary', one('Estimated own cost', ['ownCost'], num(n.ownCost)));
     add('Summary', one('Estimated subtree cost', ['subtreeCost'], num(n.subtreeCost)));
   }
@@ -168,8 +168,8 @@ export function groupProperties(n: Node, st: Statement, basis: CostBasis = DEFAU
 
   const rowsRead = attr.get('EstimatedRowsRead');
   add('Rows and executions', pair('Executions', ['estExecutions', 'ActualExecutions'], count(n.estExecutions), estimated ? NA : count(n.executions)));
-  add('Rows and executions', pair('Rows per execution', ['EstimateRows', 'actualRowsPerExecution'], count(n.estRows), estimated ? NA : count(n.actualRowsPerExecution)));
-  add('Rows and executions', pair('Total rows', ['estTotalRows', 'ActualRows'], count(n.estTotalRows), estimated ? NA : count(n.actualTotalRows)));
+  add('Rows and executions', pair('Rows per execution', ['EstimateRows', 'actualRowsPerExecution'], count(estRowsOf(n)), estimated ? NA : count(n.actualRowsPerExecution)));
+  add('Rows and executions', pair('Total rows', ['estTotalRows', 'ActualRows'], count(estTotalRowsOf(n)), estimated ? NA : count(n.actualTotalRows)));
   add('Rows and executions', pair('Rows read', ['EstimatedRowsRead', 'ActualRowsRead'], rowsRead === undefined ? NA : count(Number(rowsRead)), count(n.rowsRead)));
   add('Rows and executions', one('Error factor', ['errorFactor'], factor(n.errorFactor), { note: 'actual over estimated, per execution' }));
   add('Rows and executions', one('Estimated rows without row goal', ['EstimateRowsWithoutRowGoal'], count(n.estRowsWithoutRowGoal)));
@@ -237,7 +237,7 @@ export function groupProperties(n: Node, st: Statement, basis: CostBasis = DEFAU
   const par = g.get('Parallelism and per-thread counters')!;
   par.threads = n.threads.map((t) => ({
     thread: t.thread,
-    rows: t.rows,
+    rows: threadRows(t),
     elapsedMs: t.elapsedMs,
     cpuMs: t.cpuMs,
     logicalReads: t.logicalReads,

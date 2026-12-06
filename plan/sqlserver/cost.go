@@ -206,23 +206,29 @@ func sumSubtreeKnown(n *plan.Node, own, seg func(*plan.Node) **float64, unknown 
 // nothing), so they have the basis of the actual rows share; nil when no
 // operator of the subtree has actual rows. On an estimated plan they sum the
 // estimated rows.
-func segments(n *plan.Node, times, actual bool) (cpuUnknown bool) {
+func segments(n *plan.Node, times, actual bool) (cpuUnknown, rowsUnknown bool) {
 	var cpu, rows *float64
 	if times && n.SelfCPUMs != nil {
 		cpu = ptr(*n.SelfCPUMs)
 	}
 	cpuUnknown = times && selfCPUUnknown(n)
 	switch {
+	case !actual && n.EstRowsUnknown:
+		rowsUnknown = true
 	case !actual:
 		rows = ptr(n.EstTotalRows)
 	case n.ActualTotalRows != nil:
 		rows = ptr(*n.ActualTotalRows)
+	case len(n.Threads) > 0:
+		// Counters whose ActualRows could not be read: the segment's sum
+		// would be partial.
+		rowsUnknown = true
 	}
 	bytes := *n.DataBytes
 	for _, c := range n.Children {
-		if segments(c, times, actual) {
-			cpuUnknown = true
-		}
+		cu, ru := segments(c, times, actual)
+		cpuUnknown = cpuUnknown || cu
+		rowsUnknown = rowsUnknown || ru
 		if c.SegmentCPUMs != nil {
 			if cpu == nil {
 				cpu = ptr(0)
@@ -240,8 +246,11 @@ func segments(n *plan.Node, times, actual bool) (cpuUnknown bool) {
 	if cpuUnknown {
 		cpu = nil
 	}
+	if rowsUnknown {
+		rows = nil
+	}
 	n.SegmentCPUMs, n.SegmentRows, n.SegmentDataBytes = cpu, rows, ptr(bytes)
-	return cpuUnknown
+	return cpuUnknown, rowsUnknown
 }
 
 // computeShares fills the measured shares of a statement with operator times

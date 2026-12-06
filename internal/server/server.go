@@ -567,8 +567,10 @@ func summarize(st *plan.Statement) StatementSummary {
 		sum.Waits = []plan.Wait{}
 	}
 	if root := st.Root(); root != nil {
-		est := root.EstRows
-		sum.EstRows = &est
+		if !root.EstRowsUnknown {
+			est := root.EstRows
+			sum.EstRows = &est
+		}
 		// The same value as the Overview's rows returned: the root's, or
 		// the first operator's with counters down the first-child line.
 		sum.ActualRows = st.RowsReturned

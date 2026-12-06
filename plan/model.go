@@ -172,7 +172,11 @@ type Node struct {
 	Parallel      bool   `json:"parallel"`
 	Exchange      bool   `json:"exchange"`
 
-	EstRows                float64  `json:"estRows"`
+	EstRows float64 `json:"estRows"`
+	// EstRowsUnknown: EstimateRows is absent or not a readable finite
+	// number. EstRows and EstTotalRows are then 0 and shown as not
+	// available, never as an estimate of 0 rows.
+	EstRowsUnknown         bool     `json:"estRowsUnknown,omitempty"`
 	EstExecutions          float64  `json:"estExecutions"`
 	EstTotalRows           float64  `json:"estTotalRows"`
 	ActualTotalRows        *float64 `json:"actualTotalRows"`
@@ -275,8 +279,11 @@ func NewNode() *Node {
 
 // ThreadCounters holds the actual counters of one thread of a node.
 type ThreadCounters struct {
-	Thread          int      `json:"thread"`
-	Rows            float64  `json:"rows"`
+	Thread int     `json:"thread"`
+	Rows   float64 `json:"rows"`
+	// RowsUnknown: ActualRows is absent or not a readable finite number;
+	// Rows is then 0 and the node has no actual rows.
+	RowsUnknown     bool     `json:"rowsUnknown,omitempty"`
 	Executions      float64  `json:"executions"`
 	ElapsedMs       *float64 `json:"elapsedMs"`
 	CPUMs           *float64 `json:"cpuMs"`
@@ -423,6 +430,8 @@ type QueryColumn struct {
 	Index      string  `json:"index"`
 	FromLookup bool    `json:"fromLookup"`
 	EstRows    float64 `json:"estRows"`
+	// EstRowsUnknown: the operator's EstimateRows is not available.
+	EstRowsUnknown bool `json:"estRowsUnknown,omitempty"`
 }
 
 // JoinEdge: an instance is the alias, or table#nodeId without alias.

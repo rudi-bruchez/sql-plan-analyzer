@@ -119,6 +119,9 @@ func rowsOf(st *plan.Statement, n *plan.Node) (rows float64, actual, ok bool) {
 		}
 		return *n.ActualTotalRows, true, true
 	}
+	if n.EstRowsUnknown {
+		return 0, false, false
+	}
 	return n.EstTotalRows, false, true
 }
 
@@ -264,7 +267,7 @@ func estimateError(st *plan.Statement) []plan.Finding {
 func fixedGuess(st *plan.Statement) []plan.Finding {
 	var out []plan.Finding
 	for _, n := range st.Nodes {
-		if n.TableCardinality < FixedGuessMinCardinality || !hasFilteringPredicate(n) {
+		if n.EstRowsUnknown || n.TableCardinality < FixedGuessMinCardinality || !hasFilteringPredicate(n) {
 			continue
 		}
 		sel := n.EstRows / n.TableCardinality
@@ -400,6 +403,10 @@ func parallelSkew(st *plan.Statement) []plan.Finding {
 		var total, hi float64
 		workers := 0
 		for _, t := range n.Threads {
+			if t.RowsUnknown {
+				workers = 0 // a thread's rows unknown: no share can be told
+				break
+			}
 			if t.Thread == 0 {
 				continue
 			}
@@ -476,7 +483,7 @@ func paramMismatch(st *plan.Statement) []plan.Finding {
 func rowGoal(st *plan.Statement) []plan.Finding {
 	var out []plan.Finding
 	for _, n := range st.Nodes {
-		if n.EstRowsWithoutRowGoal == nil || *n.EstRowsWithoutRowGoal <= n.EstRows || n.ActualRowsPerExecution == nil {
+		if n.EstRowsUnknown || n.EstRowsWithoutRowGoal == nil || *n.EstRowsWithoutRowGoal <= n.EstRows || n.ActualRowsPerExecution == nil {
 			continue
 		}
 		per := *n.ActualRowsPerExecution

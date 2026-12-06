@@ -5,7 +5,7 @@
   // shared with every panel, search, cost filter, collapse, keyboard.
   // Panning and zooming change one transform: boxes are never laid out again.
   import { untrack } from 'svelte';
-  import { bytes, count, ms, NA, num, share } from '../lib/format';
+  import { bytes, count, estTotalRowsOf, ms, NA, num, share } from '../lib/format';
   import { colorScale } from '../lib/colorScale';
   import {
     available,
@@ -498,7 +498,7 @@
               <tr><th>Self CPU</th><td>{ms(hovered.selfCpuMs)} (measured)</td></tr>
               <tr><th>Actual %</th><td>{share(hovered.combinedShare)} (CPU {share(hovered.cpuShare)}, I/O {share(hovered.ioShare)})</td></tr>
               <tr><th>Actual rows</th><td>{count(hovered.actualTotalRows)}</td></tr>
-              <tr><th>Estimated rows</th><td>{count(hovered.estTotalRows)} (estimate)</td></tr>
+              <tr><th>Estimated rows</th><td>{count(estTotalRowsOf(hovered))} (estimate)</td></tr>
               <tr><th>Executions</th><td>{count(hovered.executions)}</td></tr>
               <tr><th>Error factor</th><td>{factor(hovered.errorFactor)}</td></tr>
               <tr><th>Logical reads</th><td>{count(hovered.logicalReads)}</td></tr>

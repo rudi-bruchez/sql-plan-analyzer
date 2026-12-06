@@ -369,7 +369,7 @@ func operatorRow(st *plan.Statement, n *plan.Node) string {
 		"CPU share " + optPct(n.CPUShare),
 		"I/O share " + optPct(n.IOShare),
 		"executions " + optCount(n.Executions),
-		"rows per execution estimated " + count(n.EstRows) + ", actual " + optCount(n.ActualRowsPerExecution),
+		"rows per execution estimated " + estCount(n, n.EstRows) + ", actual " + optCount(n.ActualRowsPerExecution),
 		"logical reads " + optCount(n.LogicalReads),
 	}
 	if n.PhysicalReads != nil && *n.PhysicalReads > 0 {
@@ -402,9 +402,11 @@ func topByOwnCost(o *out, st *plan.Statement, top int) {
 				own += " (" + pct(*n.OwnCost/st.EstimatedCost) + " of the statement)"
 			}
 		}
-		line := fmt.Sprintf("%d. node %d %s: estimated own cost %s, estimated rows %s", i+1, n.ID, opName(n), own, count(n.EstTotalRows))
+		line := fmt.Sprintf("%d. node %d %s: estimated own cost %s, estimated rows %s", i+1, n.ID, opName(n), own, estCount(n, n.EstTotalRows))
 		if n.ActualTotalRows != nil {
 			line += ", actual rows " + count(*n.ActualTotalRows) + " (measured)"
+		} else if len(n.Threads) > 0 {
+			line += ", actual rows " + notAvailable
 		}
 		o.put(line)
 	}
@@ -505,7 +507,7 @@ func dataVolume(o *out, st *plan.Statement, top int) {
 			o.line("(%d more)", len(nodes)-top)
 			break
 		}
-		rows := count(n.EstTotalRows) + " rows (estimated)"
+		rows := estCount(n, n.EstTotalRows) + " rows (estimated)"
 		if n.ActualTotalRows != nil {
 			rows = count(*n.ActualTotalRows) + " rows (measured)"
 		}
@@ -546,7 +548,7 @@ func estimateErrors(o *out, st *plan.Statement) {
 		if x.f < 1 {
 			dir = "overestimated"
 		}
-		o.line("- node %d %s: %s %sx, estimated %s rows per execution, actual %s", x.n.ID, opName(x.n), dir, count(mag(x.f)), count(x.n.EstRows), optCount(x.n.ActualRowsPerExecution))
+		o.line("- node %d %s: %s %sx, estimated %s rows per execution, actual %s", x.n.ID, opName(x.n), dir, count(mag(x.f)), estCount(x.n, x.n.EstRows), optCount(x.n.ActualRowsPerExecution))
 	}
 }
 
@@ -725,9 +727,11 @@ func tree(o *out, st *plan.Statement) {
 			return
 		}
 		seen[n] = true
-		parts := []string{"estimated rows " + count(n.EstTotalRows)}
+		parts := []string{"estimated rows " + estCount(n, n.EstTotalRows)}
 		if n.ActualTotalRows != nil {
 			parts = append(parts, "actual rows "+count(*n.ActualTotalRows))
+		} else if len(n.Threads) > 0 {
+			parts = append(parts, "actual rows "+notAvailable)
 		}
 		if n.SelfElapsedMs != nil {
 			parts = append(parts, "self elapsed "+ms(*n.SelfElapsedMs))
@@ -812,6 +816,15 @@ func optPct(p *float64) string {
 		return notAvailable
 	}
 	return pct(*p)
+}
+
+// estCount writes v, an estimate of rows of n, as not available when n's
+// EstimateRows could not be read.
+func estCount(n *plan.Node, v float64) string {
+	if n.EstRowsUnknown {
+		return notAvailable
+	}
+	return count(v)
 }
 
 func optCount(p *float64) string {

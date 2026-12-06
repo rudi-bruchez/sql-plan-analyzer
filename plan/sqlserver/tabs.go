@@ -987,7 +987,7 @@ func (tc *tabCtx) queryColumns() {
 			}
 			have[strings.ToLower(col)] = true
 			tc.st.Tabs.QueryColumns = append(tc.st.Tabs.QueryColumns, plan.QueryColumn{
-				Column: col, Table: n.Object, Alias: n.Alias, NodeID: n.ID, Index: n.Index, FromLookup: n.Lookup, EstRows: n.EstRows,
+				Column: col, Table: n.Object, Alias: n.Alias, NodeID: n.ID, Index: n.Index, FromLookup: n.Lookup, EstRows: n.EstRows, EstRowsUnknown: n.EstRowsUnknown,
 			})
 		}
 	}

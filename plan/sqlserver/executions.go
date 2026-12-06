@@ -31,14 +31,24 @@ func computeRows(st *plan.Statement) {
 			continue
 		}
 		var rows float64
+		rowsKnown := true
 		for _, t := range n.Threads {
 			rows += t.Rows
+			rowsKnown = rowsKnown && !t.RowsUnknown
 		}
 		execs := logicalExecutions(n, serial)
-		n.ActualTotalRows = &rows
 		n.Executions = &execs
+		// A thread whose ActualRows cannot be read leaves the node without
+		// actual rows: a sum without it would be a partial value labeled
+		// measured.
+		if rowsKnown {
+			n.ActualTotalRows = &rows
+		}
 		if execs == 0 {
 			n.NotExecuted = true
+			continue
+		}
+		if !rowsKnown {
 			continue
 		}
 		perExec := rows / execs
@@ -53,7 +63,7 @@ func computeRows(st *plan.Statement) {
 		// 1,000,000x overestimate instead of no factor at all, and an inner
 		// side estimated at 0.3 rows per execution that returned 0.3 is
 		// exact, not a 3.3x underestimate.
-		if n.EstRows != 0 {
+		if n.EstRows != 0 && !n.EstRowsUnknown {
 			f := max(perExec, 1) / max(n.EstRows, 1)
 			n.ErrorFactor = &f
 		}

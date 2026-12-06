@@ -132,3 +132,52 @@ func TestHarmNoNonFiniteInOutput(t *testing.T) {
 		})
 	}
 }
+
+// TestHarmUnreadableRowsNotAvailable: an ActualRows out of range and an
+// EstimateRows of NaN are not available, never 0 rows labeled measured or
+// estimated, in the model and in the text output.
+func TestHarmUnreadableRowsNotAvailable(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(testcorpus.Dir(t), "lab", "panel1", "row_par16.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := setAttrs(string(src), "1e40", []string{"RunTimeCountersPerThread"}, []string{"ActualRows"})
+	doc = setAttrs(doc, "NaN", []string{"RelOp"}, []string{"EstimateRows"})
+	p, err := textout.LoadBytes("v.sqlplan", []byte(doc), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	threads := 0
+	for _, s := range p.Statements {
+		for _, n := range s.Nodes {
+			if !n.EstRowsUnknown {
+				t.Errorf("node %d EstRowsUnknown = false, want true (EstimateRows is NaN)", n.ID)
+			}
+			if len(n.Threads) > 0 {
+				threads++
+				if n.ActualTotalRows != nil || n.ActualRowsPerExecution != nil || n.ErrorFactor != nil {
+					t.Errorf("node %d actual rows %v, per execution %v, error factor %v; want nil (ActualRows is 1e40)", n.ID, n.ActualTotalRows, n.ActualRowsPerExecution, n.ErrorFactor)
+				}
+			}
+			if n.SegmentRows != nil {
+				t.Errorf("node %d SegmentRows = %v, want nil", n.ID, *n.SegmentRows)
+			}
+		}
+	}
+	if threads == 0 {
+		t.Fatal("the plan has no thread counters")
+	}
+	var b bytes.Buffer
+	if err := textout.Text(&b, p, 15); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, re := range []string{`estimated rows 0\b`, `actual rows 0\b`, `rows per execution estimated 0\b`, `actual 0\b`, `\b0 rows \((measured|estimated)\)`} {
+		if m := regexp.MustCompile(re).FindString(out); m != "" {
+			t.Errorf("text output shows %q for rows that could not be read", m)
+		}
+	}
+	if !strings.Contains(out, "estimated rows not available") || !strings.Contains(out, "actual rows not available") {
+		t.Errorf("text output does not say the rows are not available:\n%s", out)
+	}
+}
