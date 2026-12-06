@@ -31,8 +31,39 @@ func statsDate(s string) (time.Time, bool) {
 // reaches max(StatsModificationMin, StatsModificationFraction x the
 // TableCardinality of an operator reading that table), the largest one
 // when several do, no flag when no operator gives the cardinality;
-// LowSampling when SamplingPercent is under StatsLowSamplingPercent.
+// LowSampling when SamplingPercent is under StatsLowSamplingPercent. An
+// operator reads the row's table when its Object is the row's name or ends
+// with "." and the name.
+//
+// The rows' names go into a trie of reversed names, and each operator's
+// Object is walked from its end down it once: a name ending at the
+// Object's start or just after one of its dots is read by the operator. The
+// pass costs the total length of the names and Objects, where comparing
+// every row with every operator was quadratic.
 func MarkStatistics(st *plan.Statement, now time.Time) {
+	if len(st.StatsUsage) == 0 {
+		return
+	}
+	var root statsTrie
+	ends := make([]*statsTrie, len(st.StatsUsage))
+	for i, s := range st.StatsUsage {
+		if s.Table != "" {
+			ends[i] = root.insert(s.Table)
+		}
+	}
+	for _, n := range st.Nodes {
+		if n.TableCardinality <= 0 {
+			continue
+		}
+		o := n.Object
+		cur := &root
+		for i := len(o) - 1; i >= 0 && cur != nil; i-- {
+			cur = cur.child(o[i])
+			if cur != nil && cur.name && (i == 0 || o[i-1] == '.') {
+				cur.card = max(cur.card, n.TableCardinality)
+			}
+		}
+	}
 	for i := range st.StatsUsage {
 		s := &st.StatsUsage[i]
 		if t, ok := statsDate(s.LastUpdate); ok {
@@ -40,14 +71,52 @@ func MarkStatistics(st *plan.Statement, now time.Time) {
 		}
 		s.LowSampling = s.SamplingPercent != nil && *s.SamplingPercent < StatsLowSamplingPercent
 		var card float64
-		for _, n := range st.Nodes {
-			if s.Table != "" && (n.Object == s.Table || strings.HasSuffix(n.Object, "."+s.Table)) && n.TableCardinality > card {
-				card = n.TableCardinality
-			}
+		if ends[i] != nil {
+			card = ends[i].card
 		}
 		s.HighModifications = s.ModificationCount != nil && card > 0 &&
 			*s.ModificationCount >= max(StatsModificationMin, StatsModificationFraction*card)
 	}
+}
+
+// statsTrie is a node of the trie of reversed statistics table names. Its
+// children are a small slice: most nodes have one, and a map per byte of
+// name would cost several times the memory.
+type statsTrie struct {
+	kids []statsTrieKid
+	// name is set where a name ends; card is then the largest
+	// TableCardinality of an operator reading it.
+	name bool
+	card float64
+}
+
+type statsTrieKid struct {
+	b    byte
+	node *statsTrie
+}
+
+func (t *statsTrie) child(b byte) *statsTrie {
+	for _, k := range t.kids {
+		if k.b == b {
+			return k.node
+		}
+	}
+	return nil
+}
+
+// insert adds name, read from its end, and returns the node where it ends.
+func (t *statsTrie) insert(name string) *statsTrie {
+	cur := t
+	for i := len(name) - 1; i >= 0; i-- {
+		next := cur.child(name[i])
+		if next == nil {
+			next = &statsTrie{}
+			cur.kids = append(cur.kids, statsTrieKid{name[i], next})
+		}
+		cur = next
+	}
+	cur.name = true
+	return cur
 }
 
 // MarkSetOptions lists the SET options (attributes SetOptions.<option>)
