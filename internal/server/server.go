@@ -758,7 +758,8 @@ type uploadFile struct {
 // upload adds the files of a multipart/form-data body, one part per file
 // under the name "file" (spec 11.3). A .sql part is the companion of the
 // plan part of the same base name. Each part is read through a limit of
-// 64 MiB (413 beyond, without reading the rest); the request is refused as
+// 64 MiB, 16 MiB for a .sql part (413 beyond, without reading the rest);
+// the request is refused as
 // a whole when its files would take the plans held past MaxHeldBytes.
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, MaxHeldBytes+sqlserver.MaxPlanBytes+(1<<20))
@@ -789,20 +790,30 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "a file part has no name", http.StatusBadRequest)
 			return
 		}
-		// Part.Close would drain the rest of an oversized part: never
-		// called, so the reading stops at the limit.
-		data, err := io.ReadAll(io.LimitReader(part, sqlserver.MaxPlanBytes+1))
+		// A companion is read through its own 16 MiB limit, a plan
+		// through 64 MiB. Part.Close would drain the rest of an oversized
+		// part: never called, so the reading stops at the limit.
+		ext := path.Ext(name)
+		companion := strings.EqualFold(ext, ".sql")
+		limit := int64(sqlserver.MaxPlanBytes)
+		if companion {
+			limit = sqlserver.MaxCompanionBytes
+		}
+		data, err := io.ReadAll(io.LimitReader(part, limit+1))
 		if err != nil {
 			uploadReadError(w, err)
 			return
 		}
-		if len(data) > sqlserver.MaxPlanBytes {
-			http.Error(w, name+": file over the 64 MiB limit, refused", http.StatusRequestEntityTooLarge)
+		if int64(len(data)) > limit {
+			msg := name + ": file over the 64 MiB limit, refused"
+			if companion {
+				msg = name + ": " + sqlserver.ErrCompanionLimit.Error()
+			}
+			http.Error(w, msg, http.StatusRequestEntityTooLarge)
 			return
 		}
 		total += int64(len(data))
-		ext := path.Ext(name)
-		if strings.EqualFold(ext, ".sql") {
+		if companion {
 			key := strings.ToLower(strings.TrimSuffix(name, ext))
 			if _, dup := companions[key]; dup {
 				http.Error(w, name+": two companion files with the same name", http.StatusBadRequest)

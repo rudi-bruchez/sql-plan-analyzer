@@ -72,7 +72,7 @@ func TestWatchChangedFile(t *testing.T) {
 	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "a.sqlplan")
 	touch(t, path, 0)
 	r := NewRegistry("")
-	if _, err := r.AddFolder(dir); err != nil {
+	if _, _, err := r.AddFolder(dir); err != nil {
 		t.Fatal(err)
 	}
 	w := NewWatcher(r, dir)
@@ -97,7 +97,7 @@ func TestWatchDeletedFile(t *testing.T) {
 	dir := t.TempDir()
 	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "a.sqlplan")
 	r := NewRegistry("")
-	if _, err := r.AddFolder(dir); err != nil {
+	if _, _, err := r.AddFolder(dir); err != nil {
 		t.Fatal(err)
 	}
 	w := NewWatcher(r, dir)
@@ -128,7 +128,7 @@ func TestWatchClosedStaysClosed(t *testing.T) {
 	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "a.sqlplan")
 	touch(t, path, 0)
 	r := NewRegistry("")
-	got, err := r.AddFolder(dir)
+	got, _, err := r.AddFolder(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

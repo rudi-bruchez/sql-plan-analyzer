@@ -7,8 +7,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/rudi-bruchez/sql-plan-analyzer/internal/textout"
 )
 
 // sig is what a polling pass sees of a file: its size and modification time.
@@ -182,18 +180,22 @@ func (w *Watcher) Poll() {
 		if k, ok := w.known[p]; ok && k.equal(s) {
 			continue
 		}
-		if !isPlanExt(ext) {
-			data, err := readLimited(p)
-			if err != nil || textout.DetectEngine(p, data) == "" {
-				w.skipped[p] = s
-				continue
-			}
+		// Past MaxEntries nothing is added, nor read: the file is tried
+		// again on a later pass, once plans were closed.
+		if w.reg.atCap() {
+			continue
+		}
+		if !isPlanExt(ext) && !w.reg.sniff(p) {
+			w.skipped[p] = s
+			continue
 		}
 		delete(w.skipped, p)
-		w.known[p] = s
 		// An entry that does not fit under the cap is stored NotLoaded, and
 		// being held it is not tried again on the next pass.
-		w.reg.addPath(p, w.dir, false)
+		if _, _, err := w.reg.addPath(p, w.dir, false); err != nil {
+			continue // MaxEntries reached meanwhile
+		}
+		w.known[p] = s
 		if cst, err := os.Stat(companionPath(p)); err == nil {
 			w.sql[companionPath(p)] = sigOf(cst)
 		}

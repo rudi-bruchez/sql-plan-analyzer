@@ -190,7 +190,11 @@ func addArgs(ctx context.Context, reg *server.Registry, args []string, watch boo
 		// (AddFile records it), and is reported with the others below.
 		st, err := os.Stat(a)
 		if err == nil && st.IsDir() {
-			_, err = reg.AddFolder(a)
+			var skipped int
+			_, skipped, err = reg.AddFolder(a)
+			if skipped > 0 {
+				fmt.Fprintf(stderr, "%d files beyond the %s-entry cap were skipped\n", skipped, server.FormatCount(server.MaxEntries))
+			}
 			if watch && err == nil {
 				go server.NewWatcher(reg, a).Run(ctx, 2*time.Second)
 				watching = true

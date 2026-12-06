@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/memguard"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/textout"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan/sqlserver"
@@ -22,6 +23,66 @@ import (
 // MaxHeldBytes caps the plan files held in memory, raw bytes and companion
 // files together (spec 11.3). It is a variable so tests can lower it.
 var MaxHeldBytes int64 = 128 << 20
+
+// MaxEntries caps the entries of the registry, loaded or not: GET
+// /api/v1/plans marshals every one of them, so the list must stay bounded
+// even for entries that hold no bytes. The corpus is 128 files; 10,000 is
+// far above any folder of real plans. A folder is cut at it in name order,
+// and an upload, a file or a new file seen by the watcher past it is
+// refused. It is a variable so tests can lower it.
+var MaxEntries = 10_000
+
+// loadSem lets one plan be read and parsed at a time, whatever the route
+// (folder, watcher, file, upload, reload): the memory in use is then the
+// plans held plus a single load. Requests wait for their turn.
+var loadSem = make(chan struct{}, 1)
+
+// loadHook, when set, is called by withLoad while it holds loadSem. It is
+// nil in production; tests use it to see the loads overlap or not.
+var loadHook func()
+
+// loadBytes parses a plan. It is a variable so tests can watch the calls.
+var loadBytes = textout.LoadBytes
+
+// withLoad runs fn holding loadSem, with name recorded as the plan being
+// loaded for a ceiling stop. Every read or parse of a plan goes through it
+// exactly once; fn must not call withLoad again.
+func (r *Registry) withLoad(name string, fn func() error) error {
+	loadSem <- struct{}{}
+	defer func() { <-loadSem }()
+	defer memguard.Loading(name)()
+	if loadHook != nil {
+		loadHook()
+	}
+	return fn()
+}
+
+// entryCapError is the refusal of a new entry when the registry holds
+// MaxEntries of them.
+func entryCapError() error {
+	return fmt.Errorf("the plan list is at its %s-entry cap; close plans to add more", FormatCount(MaxEntries))
+}
+
+// FormatCount writes n with a comma between groups of three digits, as
+// "10,000", for the messages that name MaxEntries.
+func FormatCount(n int) string {
+	s := strconv.Itoa(n)
+	neg := strings.HasPrefix(s, "-")
+	if neg {
+		s = s[1:]
+	}
+	var b strings.Builder
+	if neg {
+		b.WriteByte('-')
+	}
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
+}
 
 // Entry is one plan in the list: a file, or an upload when Path is empty.
 // An entry is never modified once published: every change stores a new
@@ -60,6 +121,11 @@ type Registry struct {
 	nextID  int
 	subs    map[int]chan struct{}
 	nextSub int
+
+	// heldBytes is the sum of held() over byID, kept up to date wherever
+	// an entry is added, replaced or removed, so that no check walks every
+	// entry.
+	heldBytes int64
 }
 
 // NewRegistry returns an empty registry. engine is the -engine override; an
@@ -78,7 +144,7 @@ func NewRegistry(engine plan.Engine) *Registry {
 // 9.8). A path already held returns its entry. A file that fails to read or
 // parse is kept as an entry with Err; a file that would take the plans held
 // past MaxHeldBytes is listed NotLoaded. The error is for a path that cannot
-// be made absolute.
+// be made absolute, or a registry already holding MaxEntries entries.
 func (r *Registry) AddFile(path string) (*Entry, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -91,7 +157,10 @@ func (r *Registry) AddFile(path string) (*Entry, error) {
 		return e, nil
 	}
 	r.mu.Unlock()
-	e, _ := r.addPath(abs, "", false)
+	e, _, err := r.addPath(abs, "", false)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	return e, nil
 }
 
@@ -101,16 +170,18 @@ func (r *Registry) AddFile(path string) (*Entry, error) {
 // their content; .sql files never, since they are companions. Once a file
 // would take the plans held past MaxHeldBytes, it and every file after it
 // are listed NotLoaded, so the files loaded are a prefix in name order.
-func (r *Registry) AddFolder(dir string) ([]*Entry, error) {
+// Once the registry holds MaxEntries entries, the plan files left are not
+// added: skipped counts those with a plan extension (files with another
+// extension are not read past the cap, so not counted).
+func (r *Registry) AddFolder(dir string) (out []*Entry, skipped int, err error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	des, err := os.ReadDir(abs) // sorted by name
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	var out []*Entry
 	full := false
 	for _, de := range des {
 		p := filepath.Join(abs, de.Name())
@@ -122,30 +193,53 @@ func (r *Registry) AddFolder(dir string) ([]*Entry, error) {
 		if ext == ".sql" {
 			continue
 		}
-		if !isPlanExt(ext) {
-			data, err := readLimited(p)
-			if err != nil || textout.DetectEngine(p, data) == "" {
-				continue
-			}
-		}
 		r.mu.Lock()
 		id, held := r.byPath[p]
 		var existing *Entry
 		if held {
 			existing = r.byID[id]
 		}
+		atCap := len(r.byID) >= MaxEntries
 		r.mu.Unlock()
 		if held {
 			out = append(out, existing)
 			continue
 		}
-		e, overCap := r.addPath(p, abs, full)
+		if atCap {
+			if isPlanExt(ext) {
+				skipped++
+			}
+			continue
+		}
+		if !isPlanExt(ext) && !r.sniff(p) {
+			continue
+		}
+		e, overCap, err := r.addPath(p, abs, full)
+		if err != nil { // the cap was reached meanwhile
+			skipped++
+			continue
+		}
 		if overCap {
 			full = true
 		}
 		out = append(out, e)
 	}
-	return out, nil
+	return out, skipped, nil
+}
+
+// sniff reports whether the file at p, which has no plan extension, holds
+// a plan that DetectEngine recognizes. The read goes through withLoad.
+func (r *Registry) sniff(p string) bool {
+	return r.withLoad(p, func() error {
+		data, err := readLimited(p)
+		if err != nil {
+			return err
+		}
+		if textout.DetectEngine(p, data) == "" {
+			return textout.ErrUnknownFormat
+		}
+		return nil
+	}) == nil
 }
 
 // isPlanExt reports whether ext (lower case, with its dot) names a plan
@@ -160,8 +254,12 @@ func isPlanExt(ext string) bool {
 
 // addPath reads and stores the file at the absolute path abs. With
 // notLoaded, or when the file does not fit under the cap, the entry is
-// stored NotLoaded; overCap reports the second case.
-func (r *Registry) addPath(abs, folder string, notLoaded bool) (e *Entry, overCap bool) {
+// stored NotLoaded; overCap reports the second case. The error is for a
+// registry holding MaxEntries entries: nothing is read or stored.
+func (r *Registry) addPath(abs, folder string, notLoaded bool) (e *Entry, overCap bool, err error) {
+	if r.atCap() {
+		return nil, false, entryCapError()
+	}
 	e = &Entry{Path: abs, Folder: folder, Name: filepath.Base(abs)}
 	if notLoaded {
 		e.NotLoaded = true
@@ -175,7 +273,10 @@ func (r *Registry) addPath(abs, folder string, notLoaded bool) (e *Entry, overCa
 	defer r.mu.Unlock()
 	if id, ok := r.byPath[abs]; ok {
 		// Added by another goroutine meanwhile: keep the first.
-		return r.byID[id], false
+		return r.byID[id], false, nil
+	}
+	if len(r.byID) >= MaxEntries {
+		return nil, false, entryCapError()
 	}
 	if !e.NotLoaded && r.heldLocked()+e.held() > MaxHeldBytes {
 		overCap = true
@@ -184,10 +285,24 @@ func (r *Registry) addPath(abs, folder string, notLoaded bool) (e *Entry, overCa
 	r.nextID++
 	e.ID = strconv.Itoa(r.nextID)
 	r.byPath[abs] = e.ID
+	r.insertLocked(e)
+	r.notifyLocked()
+	return e, overCap, nil
+}
+
+// atCap reports whether the registry holds MaxEntries entries.
+func (r *Registry) atCap() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.byID) >= MaxEntries
+}
+
+// insertLocked stores the new entry e, whose ID is set, at the end of the
+// list and counts its bytes.
+func (r *Registry) insertLocked(e *Entry) {
 	r.byID[e.ID] = e
 	r.order = append(r.order, e.ID)
-	r.notifyLocked()
-	return e, overCap
+	r.heldBytes += e.held()
 }
 
 // unload turns e into a NotLoaded entry, holding no bytes and no plan.
@@ -196,9 +311,17 @@ func unload(e *Entry) {
 	e.Raw, e.Companion, e.Plan, e.Err = nil, nil, nil, ""
 }
 
-// load reads e.Path and its companion into e and parses them. A failure is
-// recorded in e.Err.
+// load reads e.Path and its companion into e and parses them, holding
+// loadSem. A failure is recorded in e.Err.
 func (r *Registry) load(e *Entry) {
+	r.withLoad(e.Path, func() error {
+		r.loadLocked(e)
+		return nil
+	})
+}
+
+// loadLocked is load, called with loadSem held.
+func (r *Registry) loadLocked(e *Entry) {
 	e.Raw, e.Companion, e.Plan, e.Err, e.NotLoaded = nil, nil, nil, "", false
 	data, err := readLimited(e.Path)
 	if err != nil {
@@ -222,7 +345,8 @@ func (r *Registry) load(e *Entry) {
 	r.parse(e, e.Path)
 }
 
-// parse runs LoadBytes on the bytes e holds.
+// parse runs LoadBytes on the bytes e holds. The caller holds loadSem
+// (through withLoad); parse does not take it.
 func (r *Registry) parse(e *Entry, name string) {
 	e.Engine = r.engine
 	if e.Engine == "" {
@@ -232,7 +356,7 @@ func (r *Registry) parse(e *Entry, name string) {
 	if len(e.Companion) > 0 {
 		companion = e.Companion
 	}
-	p, err := textout.LoadBytes(name, e.Raw, companion, e.Engine)
+	p, err := loadBytes(name, e.Raw, companion, e.Engine)
 	if err != nil {
 		e.Err = errText(e, err)
 		return
@@ -265,7 +389,8 @@ func errText(e *Entry, err error) string {
 // AddUpload adds a plan received from the page (spec 11.3). Each upload is a
 // new entry with a new ID. A plan that fails to parse is kept with Err. The
 // error is for a file over 64 MiB, or one that would take the plans held
-// past MaxHeldBytes; it names the plans to close.
+// past MaxHeldBytes, in which case it names the plans to close, or one
+// that would take the list past MaxEntries.
 func (r *Registry) AddUpload(name string, data, companion []byte) (*Entry, error) {
 	if len(data) > sqlserver.MaxPlanBytes {
 		return nil, fmt.Errorf("%s: file over the 64 MiB limit, refused", name)
@@ -275,44 +400,54 @@ func (r *Registry) AddUpload(name string, data, companion []byte) (*Entry, error
 	}
 	e := &Entry{Name: filepath.Base(name), Size: int64(len(data)), Raw: data, Companion: companion}
 	r.mu.Lock()
-	if err := r.fitsLocked(e.held(), ""); err != nil {
+	if err := r.fitsNewLocked(e.held()); err != nil {
 		r.mu.Unlock()
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	r.mu.Unlock()
-	r.parse(e, name)
+	r.withLoad(name, func() error {
+		r.parse(e, name)
+		return nil
+	})
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	// Checked again: another upload may have been added while parsing.
-	if err := r.fitsLocked(e.held(), ""); err != nil {
+	if err := r.fitsNewLocked(e.held()); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	r.nextID++
 	e.ID = strconv.Itoa(r.nextID)
-	r.byID[e.ID] = e
-	r.order = append(r.order, e.ID)
+	r.insertLocked(e)
 	r.notifyLocked()
 	return e, nil
+}
+
+// fitsNewLocked returns an error when a new entry of n bytes would take
+// the list past MaxEntries or the plans held past MaxHeldBytes.
+func (r *Registry) fitsNewLocked(n int64) error {
+	if len(r.byID) >= MaxEntries {
+		return entryCapError()
+	}
+	return r.fitsLocked(n, "")
 }
 
 // fitsLocked returns an error naming the plans to close when n more bytes
 // would take the plans held past MaxHeldBytes. The entry except, being
 // replaced, is not counted.
 func (r *Registry) fitsLocked(n int64, except string) error {
-	var total int64
-	var held []*Entry
-	for _, id := range r.order {
-		if id == except {
-			continue
-		}
-		e := r.byID[id]
-		if e.held() > 0 {
-			total += e.held()
-			held = append(held, e)
-		}
+	total := r.heldBytes
+	if e, ok := r.byID[except]; ok {
+		total -= e.held()
 	}
 	if total+n <= MaxHeldBytes {
 		return nil
+	}
+	// Refused: the walk is only to name the plans to close.
+	var held []*Entry
+	for _, id := range r.order {
+		if e := r.byID[id]; id != except && e.held() > 0 {
+			held = append(held, e)
+		}
 	}
 	sort.SliceStable(held, func(i, j int) bool { return held[i].held() > held[j].held() })
 	names := make([]string, len(held))
@@ -326,13 +461,9 @@ func (r *Registry) fitsLocked(n int64, except string) error {
 	return errors.New(msg)
 }
 
-// heldLocked returns the bytes the entries hold.
+// heldLocked returns the bytes the entries hold: the running total.
 func (r *Registry) heldLocked() int64 {
-	var total int64
-	for _, e := range r.byID {
-		total += e.held()
-	}
-	return total
+	return r.heldBytes
 }
 
 // Remove drops an entry from memory (never from the disk). It reports
@@ -345,6 +476,7 @@ func (r *Registry) Remove(id string) bool {
 		return false
 	}
 	delete(r.byID, id)
+	r.heldBytes -= e.held()
 	if e.Path != "" && r.byPath[e.Path] == id {
 		delete(r.byPath, e.Path)
 	}
@@ -432,18 +564,25 @@ func (r *Registry) Reload(id string) error {
 	e := &Entry{ID: old.ID, Path: old.Path, Folder: old.Folder, Name: old.Name}
 	if old.Path == "" {
 		e.Size, e.Raw, e.Companion = old.Size, old.Raw, old.Companion
-		r.parse(e, old.Name)
+		r.withLoad(old.Name, func() error {
+			r.parse(e, old.Name)
+			return nil
+		})
 	} else {
 		r.load(e)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.byID[id]; !ok {
+	cur, ok := r.byID[id]
+	if !ok {
 		return fmt.Errorf("plan %s was removed during the reload", id)
 	}
 	if err := r.fitsLocked(e.held(), id); err != nil {
 		return fmt.Errorf("%s: %w", old.Name, err)
 	}
+	// The entry replaced is the one found now, under the lock: another
+	// reload may have replaced old meanwhile.
+	r.heldBytes += e.held() - cur.held()
 	r.byID[id] = e
 	r.notifyLocked()
 	return nil

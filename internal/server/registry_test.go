@@ -2,6 +2,10 @@ package server
 
 import (
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +15,8 @@ import (
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/textout"
+	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
+	"github.com/rudi-bruchez/sql-plan-analyzer/plan/sqlserver"
 )
 
 // copyPlan copies a corpus plan into dir under the name name and returns the
@@ -44,7 +50,7 @@ func TestRegistryCompanion(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewRegistry("")
-	got, err := r.AddFolder(dir)
+	got, _, err := r.AddFolder(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +76,7 @@ func TestRegistryKeepsBrokenEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewRegistry("")
-	got, err := r.AddFolder(dir)
+	got, _, err := r.AddFolder(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +126,7 @@ func TestRegistryCap(t *testing.T) {
 	t.Cleanup(func() { MaxHeldBytes = old })
 
 	r := NewRegistry("")
-	got, err := r.AddFolder(dir)
+	got, _, err := r.AddFolder(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,5 +261,252 @@ func TestEntryErrorWithoutPath(t *testing.T) {
 		if strings.Contains(e.Err, dir) {
 			t.Errorf("%s: error %q repeats the folder %s", e.Name, e.Err, dir)
 		}
+	}
+}
+
+// tinyPlan is a 72-byte showplan with no statement: it parses fast, so a
+// held set of tens of thousands of them stays small and cheap to build.
+const tinyPlan = "<ShowPlanXML><BatchSequence><Batch/></BatchSequence></ShowPlanXML>      "
+
+// setMaxEntries sets MaxEntries for the test and restores it afterwards.
+func setMaxEntries(t *testing.T, n int) {
+	t.Helper()
+	old := MaxEntries
+	MaxEntries = n
+	t.Cleanup(func() { MaxEntries = old })
+}
+
+// walkHeld is the held byte total of r computed afresh from its entries.
+func walkHeld(r *Registry) int64 {
+	var total int64
+	for _, e := range r.byID {
+		total += e.held()
+	}
+	return total
+}
+
+// TestHarmHeldTotalsLinear: adding a folder to a registry that already holds
+// 60,000 entries costs about what it costs on an empty one, and the running
+// total of held bytes matches a fresh walk after a removal and a reload.
+func TestHarmHeldTotalsLinear(t *testing.T) {
+	if len(tinyPlan) != 72 {
+		t.Fatalf("tinyPlan is %d bytes, want 72", len(tinyPlan))
+	}
+	setMaxEntries(t, 100_000)
+	dir := t.TempDir()
+	for i := range 200 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("p%03d.sqlplan", i)), []byte(tinyPlan), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addFolder := func(r *Registry) time.Duration {
+		start := time.Now()
+		got, skipped, err := r.AddFolder(dir)
+		took := time.Since(start)
+		if err != nil || len(got) != 200 || skipped != 0 {
+			t.Fatalf("AddFolder: %d entries, %d skipped, %v; want 200, 0, nil", len(got), skipped, err)
+		}
+		return took
+	}
+	base := addFolder(NewRegistry(""))
+
+	full := NewRegistry("")
+	for range 60_000 {
+		if _, err := full.AddUpload("u.sqlplan", []byte(tinyPlan), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	took := addFolder(full)
+	t.Logf("AddFolder of 200 plans: %v on an empty registry, %v beside 60,000 entries", base, took)
+	if took > 3*base {
+		t.Errorf("AddFolder beside 60,000 entries took %v, over 3 times the %v on an empty registry", took, base)
+	}
+
+	l := full.List()
+	if !full.Remove(l[0].ID) {
+		t.Fatal("Remove: unknown ID")
+	}
+	if err := full.Reload(l[len(l)-1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := full.Reload(l[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	full.mu.Lock()
+	running, walked := full.heldBytes, walkHeld(full)
+	full.mu.Unlock()
+	if running != walked {
+		t.Errorf("running total %d bytes, a fresh walk gives %d", running, walked)
+	}
+	if want := int64(60_000-1+200) * 72; walked != want {
+		t.Errorf("held %d bytes, want %d", walked, want)
+	}
+}
+
+// TestHarmUploadsLinear: an upload costs the same whatever the number of
+// entries already held.
+func TestHarmUploadsLinear(t *testing.T) {
+	setMaxEntries(t, 100_000)
+	r := NewRegistry("")
+	var first, last time.Duration
+	for i := range 20_000 {
+		start := time.Now()
+		if _, err := r.AddUpload("u.sqlplan", []byte(tinyPlan), nil); err != nil {
+			t.Fatal(err)
+		}
+		d := time.Since(start)
+		switch {
+		case i < 1_000:
+			first += d
+		case i >= 19_000:
+			last += d
+		}
+	}
+	t.Logf("first 1,000 uploads %v, last 1,000 %v", first, last)
+	if last > 3*first {
+		t.Errorf("last 1,000 uploads took %v, over 3 times the first 1,000 (%v)", last, first)
+	}
+}
+
+// TestHarmParseSerialized: whatever the route, one plan is read and parsed
+// at a time.
+func TestHarmParseSerialized(t *testing.T) {
+	data, err := os.ReadFile(testcorpus.Path(t, "lab/panel1/row_serial.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	copyPlan(t, "lab/panel1/row_serial.sqlplan", dir, "f.sqlplan")
+	r := NewRegistry("")
+	got, _, err := r.AddFolder(dir)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("AddFolder: %d entries, %v", len(got), err)
+	}
+	folderEntry := got[0]
+	up, err := r.AddUpload("u.sqlplan", data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var holders, maxHolders, loads, maxLoads, hookCalls, loadCalls int
+	enter := func(cur, top, calls *int) {
+		mu.Lock()
+		*cur++
+		*calls++
+		*top = max(*top, *cur)
+		mu.Unlock()
+	}
+	leave := func(cur *int) {
+		mu.Lock()
+		*cur--
+		mu.Unlock()
+	}
+	oldHook, oldLoad := loadHook, loadBytes
+	t.Cleanup(func() { loadHook, loadBytes = oldHook, oldLoad })
+	loadHook = func() {
+		enter(&holders, &maxHolders, &hookCalls)
+		time.Sleep(50 * time.Millisecond)
+		leave(&holders)
+	}
+	loadBytes = func(name string, data, companion []byte, engine plan.Engine) (*plan.Plan, error) {
+		enter(&loads, &maxLoads, &loadCalls)
+		defer leave(&loads)
+		time.Sleep(50 * time.Millisecond)
+		return oldLoad(name, data, companion, engine)
+	}
+
+	calls := []func() error{
+		func() error { _, err := r.AddUpload("a.sqlplan", data, nil); return err },
+		func() error { return r.Reload(up.ID) },
+		func() error { return r.Reload(folderEntry.ID) },
+		func() error { _, err := r.AddUpload("b.sqlplan", data, nil); return err },
+		func() error { return r.Reload(up.ID) },
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, len(calls))
+	for i, f := range calls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = f()
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("call %d: %v", i, err)
+		}
+	}
+	if hookCalls < len(calls) || loadCalls < len(calls) {
+		t.Fatalf("%d semaphore holds and %d loads, want at least %d of each", hookCalls, loadCalls, len(calls))
+	}
+	if maxHolders != 1 || maxLoads != 1 {
+		t.Errorf("at most %d holders of the semaphore and %d loads at once, want 1 and 1", maxHolders, maxLoads)
+	}
+}
+
+// TestHarmEntriesCap: the registry lists at most MaxEntries entries; a
+// folder past it is cut and the rest counted, an upload or a file past it
+// is refused naming the cap, and the watcher adds nothing past it.
+func TestHarmEntriesCap(t *testing.T) {
+	setMaxEntries(t, 5)
+	dir := t.TempDir()
+	for i := range 7 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("p%d.sqlplan", i)), []byte(tinyPlan), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := NewRegistry("")
+	got, skipped, err := r.AddFolder(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 || skipped != 2 || len(r.List()) != 5 {
+		t.Fatalf("AddFolder: %d entries, %d skipped, %d listed; want 5, 2, 5", len(got), skipped, len(r.List()))
+	}
+	for i, e := range got {
+		if want := fmt.Sprintf("p%d.sqlplan", i); e.Name != want {
+			t.Errorf("entry %d is %s, want %s", i, e.Name, want)
+		}
+	}
+	_, err = r.AddUpload("u.sqlplan", []byte(tinyPlan), nil)
+	if err == nil || !strings.Contains(err.Error(), "5-entry cap") {
+		t.Errorf("AddUpload past the cap: %v, want an error naming the 5-entry cap", err)
+	}
+	other := filepath.Join(t.TempDir(), "x.sqlplan")
+	if err := os.WriteFile(other, []byte(tinyPlan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.AddFile(other); err == nil || !strings.Contains(err.Error(), "5-entry cap") {
+		t.Errorf("AddFile past the cap: %v, want an error naming the 5-entry cap", err)
+	}
+	w := NewWatcher(r, dir)
+	w.Poll()
+	w.Poll()
+	w.Poll()
+	if n := len(r.List()); n != 5 {
+		t.Errorf("after the watcher's passes: %d entries, want 5", n)
+	}
+}
+
+// TestHarmUploadRouteCompanionLimit: the upload route reads a .sql part
+// through the 16 MiB companion limit, not the plan's 64 MiB.
+func TestHarmUploadRouteCompanionLimit(t *testing.T) {
+	ts := newTestServer(t)
+	const boundary = "spa-test-boundary"
+	head := "--" + boundary + "\r\n" +
+		"Content-Disposition: form-data; name=\"file\"; filename=\"big.sql\"\r\n" +
+		"Content-Type: application/octet-stream\r\n\r\n"
+	tail := "\r\n--" + boundary + "--\r\n"
+	body := io.MultiReader(strings.NewReader(head), io.LimitReader(zeros{}, sqlserver.MaxCompanionBytes+1), strings.NewReader(tail))
+	req := httptest.NewRequest("POST", "/api/v1/plans", body)
+	req.Host = ts.host
+	req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+	req.Header.Set("X-Spa-Token", ts.token)
+	rec := httptest.NewRecorder()
+	ts.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "16 MiB") {
+		t.Errorf("a .sql part of 16 MiB + 1: status %d, %q; want 413 naming 16 MiB", rec.Code, strings.TrimSpace(rec.Body.String()))
 	}
 }
