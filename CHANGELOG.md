@@ -29,7 +29,7 @@ Hardening: a crafted plan could exhaust memory or make the tool read files it sh
 
 ### Fixed
 
-- A watched folder deleted and created again under the same name is read again; one replaced by a link is still not followed, and stderr says so once.
+- A watched folder deleted and created again under the same name is read again; one replaced by a link, on itself or on a parent directory, is still not followed, and stderr says so once.
 
 ## 1.0.0 (2026-12-05)
 

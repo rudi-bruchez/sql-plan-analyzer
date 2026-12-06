@@ -163,6 +163,9 @@ type Registry struct {
 type folder struct {
 	root *os.Root
 	link string
+	// resolved is filepath.EvalSymlinks of the folder's path at the first
+	// open: the place the folder really is, parent directories included.
+	resolved string
 }
 
 // warnOut receives the notices on folders whose path changed. It is a
@@ -194,7 +197,11 @@ func NewRegistry(engine plan.Engine) *Registry {
 // for a deleted folder), the link is never followed, and stderr says so
 // once. A folder first opened through a link (named on the command line)
 // is opened again only while its path is still a link with the same
-// target.
+// target. Links on a parent directory count too: a folder is opened again
+// only while its path still resolves, links on every component followed,
+// to the place it resolved to when first opened (a path first opened
+// through a parent link keeps resolving to that target; a parent replaced
+// by a link to elsewhere is not followed).
 func (r *Registry) folderRoot(dir string) (*os.Root, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -213,13 +220,19 @@ func (r *Registry) folderRoot(dir string) (*os.Root, error) {
 }
 
 // openFolder opens the folder dir, recording the target of the link dir
-// is, if it is one.
+// is, if it is one, and the place dir resolves to. When that place cannot
+// be resolved the open fails, so a folder is never kept without it.
 func openFolder(dir string) (*folder, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
-	f := &folder{root: root}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	f := &folder{root: root, resolved: resolved}
 	if st, err := os.Lstat(dir); err == nil && st.Mode()&fs.ModeSymlink != 0 {
 		f.link, _ = os.Readlink(dir)
 	}
@@ -253,14 +266,27 @@ func (r *Registry) checkFolderLocked(dir string, f *folder) *os.Root {
 		delete(r.warned, dir)
 		return f.root
 	}
-	// Another folder now has the name: open it, and keep it only if it is
-	// the one just checked (not swapped for a link in between).
+	// Another folder now has the name. It is opened only if dir still
+	// resolves to the place first opened: a link on a parent directory
+	// sends dir elsewhere without dir itself being a link.
+	if now, err := filepath.EvalSymlinks(dir); err != nil || now != f.resolved {
+		r.warnLocked(dir, "link", "the folder %s was replaced by a link, which is not followed: the plans of the link's target are not read\n")
+		return f.root
+	}
+	// Keep the new root only if it is the one just checked (not swapped
+	// for a link in between), and dir still resolves to the same place:
+	// os.OpenRoot follows links in the parent components.
 	nf, err := openFolder(dir)
 	if err != nil {
 		return f.root
 	}
-	if st, err := nf.root.Stat("."); err != nil || !os.SameFile(st, cur) || nf.link != f.link {
+	if st, err := nf.root.Stat("."); err != nil || !os.SameFile(st, cur) || nf.link != f.link || nf.resolved != f.resolved {
 		nf.root.Close()
+		return f.root
+	}
+	if now, err := filepath.EvalSymlinks(dir); err != nil || now != f.resolved {
+		nf.root.Close()
+		r.warnLocked(dir, "link", "the folder %s was replaced by a link, which is not followed: the plans of the link's target are not read\n")
 		return f.root
 	}
 	r.roots[dir] = nf
