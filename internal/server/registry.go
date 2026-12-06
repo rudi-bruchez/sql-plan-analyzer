@@ -23,6 +23,17 @@ import (
 // files together (spec 11.3). It is a variable so tests can lower it.
 var MaxHeldBytes int64 = 128 << 20
 
+// MaxHeldWeight caps the memory the plans held take, the sum of their
+// weights (Plan.Weight, the live heap each took in the child process): a
+// quarter of the tool's memory ceiling C, which main sets from C at start
+// (768 MiB at the default 3 GiB). Legitimate plans weigh 1.3 to 4.8 times
+// their size when large (the 50 MB corpus plan 64 MiB, a 62.4 MB plan of
+// 140,000 one-operator statements 298 MiB) and up to 7.7 times when small
+// (columnstore_index_delete.sqlplan, 3.9 KB), so 128 MiB of large plans
+// stays under it, while a folder of about 100 MiB or more of small dense
+// plans can reach it. It is a variable so tests can lower it.
+var MaxHeldWeight int64 = memguard.MemoryCeiling / 4
+
 // MaxEntries caps the entries of the registry, loaded or not: GET
 // /api/v1/plans marshals every one of them, so the list must stay bounded
 // even for entries that hold no bytes. The corpus is 128 files; 10,000 is
@@ -108,6 +119,14 @@ func (e *Entry) held() int64 {
 	return int64(len(e.Raw) + len(e.Companion))
 }
 
+// weight is what an entry counts toward MaxHeldWeight: its plan's weight.
+func (e *Entry) weight() int64 {
+	if e.Plan == nil {
+		return 0
+	}
+	return e.Plan.Weight
+}
+
 // Registry holds the plans of a session. It is safe for concurrent use by
 // the HTTP handlers and the folder watcher.
 type Registry struct {
@@ -125,6 +144,8 @@ type Registry struct {
 	// an entry is added, replaced or removed, so that no check walks every
 	// entry.
 	heldBytes int64
+	// heldWeight is the sum of weight() over byID, kept the same way.
+	heldWeight int64
 
 	// roots holds the folders read, each opened once, by absolute path:
 	// every read of a file found in a folder goes through its root, so the
@@ -356,7 +377,7 @@ func (r *Registry) addPath(abs, folder string, notLoaded bool) (e *Entry, overCa
 	if len(r.byID) >= MaxEntries {
 		return nil, false, entryCapError()
 	}
-	if !e.NotLoaded && r.heldLocked()+e.held() > MaxHeldBytes {
+	if !e.NotLoaded && (r.heldLocked()+e.held() > MaxHeldBytes || r.heldWeight+e.weight() > MaxHeldWeight) {
 		overCap = true
 		unload(e)
 	}
@@ -381,6 +402,7 @@ func (r *Registry) insertLocked(e *Entry) {
 	r.byID[e.ID] = e
 	r.order = append(r.order, e.ID)
 	r.heldBytes += e.held()
+	r.heldWeight += e.weight()
 }
 
 // unload turns e into a NotLoaded entry, holding no bytes and no plan.
@@ -508,7 +530,8 @@ func (r *Registry) AddUpload(name string, data, companion []byte) (*Entry, error
 	}
 	e := &Entry{Name: filepath.Base(name), Size: int64(len(data)), Raw: data, Companion: companion}
 	r.mu.Lock()
-	if err := r.fitsNewLocked(e.held()); err != nil {
+	// The weight is known only once the plan is parsed: checked below.
+	if err := r.fitsNewLocked(e.held(), 0); err != nil {
 		r.mu.Unlock()
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -519,8 +542,9 @@ func (r *Registry) AddUpload(name string, data, companion []byte) (*Entry, error
 	})
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Checked again: another upload may have been added while parsing.
-	if err := r.fitsNewLocked(e.held()); err != nil {
+	// Checked again, with the plan's weight: another upload may have been
+	// added while parsing.
+	if err := r.fitsNewLocked(e.held(), e.weight()); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	r.nextID++
@@ -530,24 +554,26 @@ func (r *Registry) AddUpload(name string, data, companion []byte) (*Entry, error
 	return e, nil
 }
 
-// fitsNewLocked returns an error when a new entry of n bytes would take
-// the list past MaxEntries or the plans held past MaxHeldBytes.
-func (r *Registry) fitsNewLocked(n int64) error {
+// fitsNewLocked returns an error when a new entry of n bytes and weight w
+// would take the list past MaxEntries or the plans held past MaxHeldBytes
+// or MaxHeldWeight.
+func (r *Registry) fitsNewLocked(n, w int64) error {
 	if len(r.byID) >= MaxEntries {
 		return entryCapError()
 	}
-	return r.fitsLocked(n, "")
+	return r.fitsLocked(n, w, "")
 }
 
 // fitsLocked returns an error naming the plans to close when n more bytes
-// would take the plans held past MaxHeldBytes. The entry except, being
-// replaced, is not counted.
-func (r *Registry) fitsLocked(n int64, except string) error {
-	total := r.heldBytes
+// would take the plans held past MaxHeldBytes, or w more weight past
+// MaxHeldWeight. The entry except, being replaced, is not counted.
+func (r *Registry) fitsLocked(n, w int64, except string) error {
+	total, weight := r.heldBytes, r.heldWeight
 	if e, ok := r.byID[except]; ok {
 		total -= e.held()
+		weight -= e.weight()
 	}
-	if total+n <= MaxHeldBytes {
+	if total+n <= MaxHeldBytes && weight+w <= MaxHeldWeight {
 		return nil
 	}
 	// Refused: the walk is only to name the plans to close.
@@ -562,7 +588,7 @@ func (r *Registry) fitsLocked(n int64, except string) error {
 	for i, e := range held {
 		names[i] = e.Name
 	}
-	msg := fmt.Sprintf("the plans held would exceed %d MiB", MaxHeldBytes>>20)
+	msg := fmt.Sprintf("the plans held would exceed the caps for held plans (%d MiB of files, %d MiB of memory)", MaxHeldBytes>>20, MaxHeldWeight>>20)
 	if len(names) > 0 {
 		msg += "; close one or more of: " + strings.Join(names, ", ")
 	}
@@ -585,6 +611,7 @@ func (r *Registry) Remove(id string) bool {
 	}
 	delete(r.byID, id)
 	r.heldBytes -= e.held()
+	r.heldWeight -= e.weight()
 	if e.Path != "" && r.byPath[e.Path] == id {
 		delete(r.byPath, e.Path)
 	}
@@ -685,12 +712,13 @@ func (r *Registry) Reload(id string) error {
 	if !ok {
 		return fmt.Errorf("plan %s was removed during the reload", id)
 	}
-	if err := r.fitsLocked(e.held(), id); err != nil {
+	if err := r.fitsLocked(e.held(), e.weight(), id); err != nil {
 		return fmt.Errorf("%s: %w", old.Name, err)
 	}
 	// The entry replaced is the one found now, under the lock: another
 	// reload may have replaced old meanwhile.
 	r.heldBytes += e.held() - cur.held()
+	r.heldWeight += e.weight() - cur.weight()
 	r.byID[id] = e
 	r.notifyLocked()
 	return nil

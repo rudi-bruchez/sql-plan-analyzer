@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/layout"
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/probe"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/textout"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan/analysis"
@@ -593,6 +594,11 @@ func (s *Server) getPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	writeJSON(w, http.StatusOK, planSummary(e))
+}
+
+// planSummary is the answer of getPlan for the loaded entry e.
+func planSummary(e *Entry) PlanSummary {
 	ps := PlanSummary{ID: e.ID, Name: e.Name, Engine: e.Engine, Statements: make([]StatementSummary, len(e.Plan.Statements))}
 	ps.TextSource = "plan"
 	if e.Plan.CompanionText != "" {
@@ -609,7 +615,7 @@ func (s *Server) getPlan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	batchTotals(&ps)
-	writeJSON(w, http.StatusOK, ps)
+	return ps
 }
 
 // StatementResponse is one statement with its diagram layout.
@@ -689,16 +695,20 @@ func (s *Server) getStatement(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such statement", http.StatusNotFound)
 		return
 	}
-	st := e.Plan.Statements[n]
+	writeJSON(w, http.StatusOK, statementResponse(e.Plan.Statements[n], o))
+}
+
+// statementResponse is the answer of getStatement for st laid out in o.
+func statementResponse(st *plan.Statement, o layout.Orientation) StatementResponse {
 	under, over := estimateErrors(st)
-	writeJSON(w, http.StatusOK, StatementResponse{
+	return StatementResponse{
 		Statement:             st,
 		Layout:                layout.Compute(st, o),
 		Orientation:           string(o),
 		SpillNodeIDs:          spillNodes(st),
 		UnderestimatedNodeIDs: under,
 		OverestimatedNodeIDs:  over,
-	})
+	}
 }
 
 // getRaw sends the original file as a download, never rendered. With
@@ -720,12 +730,8 @@ func (s *Server) getRaw(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Query().Get("as") {
 	case "":
 	case "text":
-		text := bytes.ToValidUTF8(e.Raw, []byte(string(utf8.RuneError)))
-		if e.Engine == plan.EngineSQLServer {
-			text, _ = sqlserver.Decode(e.Raw)
-		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Write(text)
+		w.Write(rawText(e.Engine, e.Raw))
 		return
 	default:
 		http.Error(w, "as: want text or nothing", http.StatusBadRequest)
@@ -734,6 +740,50 @@ func (s *Server) getRaw(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", attachment(e.Name))
 	w.Write(e.Raw)
+}
+
+// init gives the child process of probe.Check the passes the server runs
+// per request on a loaded plan.
+//
+// Rule for later changes: any per-request pass over a whole plan or a
+// whole statement is called from extraPasses, so that the child runs it
+// under its time and memory limits before the server ever does.
+func init() {
+	probe.Extra = extraPasses
+}
+
+// extraPasses runs, on the plan p loaded from raw, what the routes compute
+// and encode for it: the plan summary (batchText included), every
+// statement in both orientations (layout included), the plan list item,
+// and the text of the XML tab. The encodings go to io.Discard through an
+// Encoder, as writeJSON and listPlans do.
+func extraPasses(p *plan.Plan, raw []byte) {
+	e := &Entry{ID: "x", Name: "x", Size: int64(len(raw)), Engine: p.Engine, Plan: p, Raw: raw}
+	encode := func(v any) {
+		if err := json.NewEncoder(io.Discard).Encode(v); err != nil {
+			log.Printf("server: encoding in the probe: %v", err)
+		}
+	}
+	encode(planSummary(e))
+	for _, st := range p.Statements {
+		for _, o := range []layout.Orientation{layout.RTL, layout.TTB} {
+			encode(statementResponse(st, o))
+		}
+	}
+	encode(itemOf(e))
+	rawText(e.Engine, raw)
+}
+
+// rawText is the plan's bytes as UTF-8 text for the XML tab: decoded as
+// the parser decodes them for SQL Server (sqlserver.Decode), invalid UTF-8
+// replaced otherwise. Only one of the two runs, so the SQL Server branch
+// makes no second plan-sized copy.
+func rawText(engine plan.Engine, raw []byte) []byte {
+	if engine == plan.EngineSQLServer {
+		text, _ := sqlserver.Decode(raw)
+		return text
+	}
+	return bytes.ToValidUTF8(raw, []byte(string(utf8.RuneError)))
 }
 
 // attachment returns a Content-Disposition for a download named name.
@@ -915,7 +965,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 
 	// The whole request against the cap, before adding any of it.
 	s.reg.mu.Lock()
-	err = s.reg.fitsLocked(total, "")
+	// Bytes only: no weight is known before the parts are parsed;
+	// AddUpload checks the weight of each part.
+	err = s.reg.fitsLocked(total, 0, "")
 	s.reg.mu.Unlock()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)

@@ -56,26 +56,85 @@ func DetectEngine(name string, data []byte) plan.Engine {
 }
 
 // isPostgresJSON reports whether text is a JSON array whose first element is
-// an object with a Plan key (EXPLAIN (FORMAT JSON) output).
+// an object with a Plan key (EXPLAIN (FORMAT JSON) output), the whole text
+// being one valid JSON value. It reads tokens and never decodes a value
+// whole: unmarshalling a 3.8 MiB array of zeros held 102 MiB. A text that
+// is not an array of objects, or whose first object closes without a Plan
+// key, is ruled out at that token, without reading further.
 func isPostgresJSON(text []byte) bool {
-	t := bytes.TrimSpace(text)
-	if len(t) == 0 || t[0] != '[' {
+	dec := json.NewDecoder(bytes.NewReader(text))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
 		return false
 	}
-	var arr []json.RawMessage
-	if err := json.Unmarshal(t, &arr); err != nil || len(arr) == 0 {
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return false
 	}
-	var first map[string]json.RawMessage
-	if err := json.Unmarshal(arr[0], &first); err != nil {
-		return false
+	for {
+		tok, err := dec.Token()
+		if err != nil || tok == json.Delim('}') {
+			return false
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return false
+		}
+		if key == "Plan" {
+			break
+		}
+		if !skipJSONValue(dec) {
+			return false
+		}
 	}
-	_, ok := first["Plan"]
-	return ok
+	// The rest must close the array and end the text, as json.Unmarshal of
+	// the whole text required.
+	for depth := 2; depth > 0; {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		switch tok {
+		case json.Delim('['), json.Delim('{'):
+			depth++
+		case json.Delim(']'), json.Delim('}'):
+			depth--
+		}
+	}
+	_, err := dec.Token()
+	return err == io.EOF
 }
+
+// skipJSONValue reads the next value of dec token by token, counting the
+// depth of its arrays and objects, and reports whether it was valid.
+func skipJSONValue(dec *json.Decoder) bool {
+	depth := 0
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		switch tok {
+		case json.Delim('['), json.Delim('{'):
+			depth++
+		case json.Delim(']'), json.Delim('}'):
+			depth--
+		}
+		if depth <= 0 {
+			return depth == 0
+		}
+	}
+}
+
+// Admit, when set, is called by LoadBytes before it parses a plan of an
+// engine it parses: it may refuse the plan, and otherwise returns the
+// plan's weight, stored in Plan.Weight. main sets it to probe.Check, which
+// runs the load in a child process first; it is nil in the child and by
+// default.
+var Admit func(name string, data, companion []byte, engine plan.Engine) (weight int64, err error)
 
 // LoadBytes reads a plan from its bytes, applies the companion text when
 // companion is non-nil, and runs the analysis rules on every statement.
+// When Admit is set, a plan of an engine LoadBytes parses is first given
+// to it, and its refusal is returned prefixed with name.
 // An empty engine means detect it from name and data. The whole of it,
 // parse and analysis, runs inside memguard.Loading, so that a ceiling stop
 // names the plan.
@@ -91,10 +150,19 @@ func LoadBytes(name string, data, companion []byte, engine plan.Engine) (*plan.P
 	default:
 		return nil, fmt.Errorf("%s: %w", name, ErrUnknownFormat)
 	}
+	var weight int64
+	if Admit != nil {
+		w, err := Admit(name, data, companion, engine)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		weight = w
+	}
 	p, err := sqlserver.Read(bytes.NewReader(data), name)
 	if err != nil {
 		return nil, err
 	}
+	p.Weight = weight
 	// The load time: statistics are judged old against it (spec 9.6).
 	now := time.Now()
 	if companion != nil {

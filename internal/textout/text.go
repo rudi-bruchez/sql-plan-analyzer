@@ -422,8 +422,10 @@ func topSegments(o *out, st *plan.Statement, top int) {
 	}
 	var m metric
 	var note string
+	// serial walks every node: computed once, not once per printed row.
+	ser := serial(st)
 	switch {
-	case st.Type == plan.PlanActual && serial(st):
+	case st.Type == plan.PlanActual && ser:
 		m = metric{"Top segments by elapsed (measured)", func(n *plan.Node) *float64 { return n.SegmentElapsedMs }}
 	case st.Type == plan.PlanActual:
 		m = metric{"Top segments by CPU (measured)", func(n *plan.Node) *float64 { return n.SegmentCPUMs }}
@@ -465,7 +467,7 @@ func topSegments(o *out, st *plan.Statement, top int) {
 		n := s.n
 		parts := []string{}
 		if st.Type == plan.PlanActual {
-			if serial(st) {
+			if ser {
 				parts = append(parts, "elapsed "+optMs(n.SegmentElapsedMs))
 			}
 			parts = append(parts, "CPU "+optMs(n.SegmentCPUMs))

@@ -13,12 +13,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/memguard"
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/probe"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/server"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/textout"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
@@ -37,23 +37,20 @@ const (
 // exitCeiling is the exit status of a stop by the memory ceiling.
 const exitCeiling = 3
 
-// The bounds of SPA_MEMORY_CEILING_MB. Under MinCeilingMB a plan cannot be
-// loaded at all; MaxCeilingMB (1 TiB) is a bound on typing mistakes, under
-// which no product of the ceiling overflows.
-const (
-	MinCeilingMB = 128
-	MaxCeilingMB = 1 << 20
-)
-
-// ceilingEnv names the environment variable that replaces the memory
-// ceiling, in MiB (tests, and users on small machines).
-const ceilingEnv = "SPA_MEMORY_CEILING_MB"
-
 // exit ends the process; tests replace it.
 var exit = os.Exit
 
 func main() {
-	stop := memguard.Start(ceilingFromEnv(os.Getenv, os.Stderr), ceilingExit)
+	// The child process of probe.Check is this binary: it runs and exits
+	// here, before anything of the tool starts.
+	probe.ChildMain()
+	c := memguard.CeilingFromEnv(os.Getenv, os.Stderr)
+	// The limits derived from the one ceiling C: the child's 3C/5 and the
+	// held plans' C/4.
+	probe.ChildCeilingMB = int(c >> 20 * 3 / 5)
+	server.MaxHeldWeight = int64(c / 4)
+	textout.Admit = probe.Check
+	stop := memguard.Start(c, ceilingExit)
 	status := run(os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	exit(status)
@@ -64,24 +61,6 @@ func main() {
 func ceilingExit(msg string) {
 	fmt.Fprintln(os.Stderr, msg)
 	exit(exitCeiling)
-}
-
-// ceilingFromEnv returns the memory ceiling: SPA_MEMORY_CEILING_MB in MiB
-// when it is an integer from MinCeilingMB to MaxCeilingMB, otherwise
-// memguard.MemoryCeiling, with a warning on warn unless the variable is
-// empty.
-func ceilingFromEnv(getenv func(string) string, warn io.Writer) uint64 {
-	v := getenv(ceilingEnv)
-	if v == "" {
-		return memguard.MemoryCeiling
-	}
-	mb, err := strconv.ParseUint(v, 10, 64)
-	if err != nil || mb < MinCeilingMB || mb > MaxCeilingMB {
-		fmt.Fprintf(warn, "%s=%q ignored: want an integer from %d to %d (MiB); the ceiling stays %s\n",
-			ceilingEnv, v, MinCeilingMB, MaxCeilingMB, memguard.FormatSize(memguard.MemoryCeiling))
-		return memguard.MemoryCeiling
-	}
-	return mb << 20
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -259,7 +238,7 @@ func serve(args []string, eng plan.Engine, port int, noBrowser, watch bool, stdo
 		case e.Err != "":
 			fmt.Fprintf(stderr, "%s: %s\n", e.Name, e.Err)
 		case e.NotLoaded:
-			fmt.Fprintf(stderr, "%s: not loaded, the plans held would exceed %d MiB\n", e.Name, server.MaxHeldBytes>>20)
+			fmt.Fprintf(stderr, "%s: not loaded (over the memory cap for held plans)\n", e.Name)
 		}
 	}
 	srv, err := server.New(reg, server.LoadSettings(stderr))

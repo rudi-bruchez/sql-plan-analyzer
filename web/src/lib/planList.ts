@@ -6,7 +6,7 @@ import type { PlanItem } from './types';
 /** What is wrong with an entry, or '' when nothing is. */
 export function status(p: PlanItem): string {
   if (p.missing) return 'file missing';
-  if (p.notLoaded) return 'not loaded (over the 128 MiB cap)';
+  if (p.notLoaded) return 'not loaded (over the memory cap for held plans)';
   if (p.err) return p.err;
   return '';
 }

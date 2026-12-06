@@ -6,8 +6,10 @@ package memguard
 
 import (
 	"fmt"
+	"io"
 	"runtime/debug"
 	"runtime/metrics"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -23,6 +25,35 @@ import (
 // parse. 3 GiB stays above all of these and under the free memory of the
 // 30 GB machine they were measured on.
 const MemoryCeiling = 3 << 30
+
+// The bounds of SPA_MEMORY_CEILING_MB. Under MinCeilingMB a plan cannot be
+// loaded at all; MaxCeilingMB (1 TiB) is a bound on typing mistakes, under
+// which no product of the ceiling overflows.
+const (
+	MinCeilingMB = 128
+	MaxCeilingMB = 1 << 20
+)
+
+// CeilingEnv names the environment variable that replaces the memory
+// ceiling, in MiB (tests, and users on small machines).
+const CeilingEnv = "SPA_MEMORY_CEILING_MB"
+
+// CeilingFromEnv returns the memory ceiling: SPA_MEMORY_CEILING_MB in MiB
+// when it is an integer from MinCeilingMB to MaxCeilingMB, otherwise
+// MemoryCeiling, with a warning on warn unless the variable is empty.
+func CeilingFromEnv(getenv func(string) string, warn io.Writer) uint64 {
+	v := getenv(CeilingEnv)
+	if v == "" {
+		return MemoryCeiling
+	}
+	mb, err := strconv.ParseUint(v, 10, 64)
+	if err != nil || mb < MinCeilingMB || mb > MaxCeilingMB {
+		fmt.Fprintf(warn, "%s=%q ignored: want an integer from %d to %d (MiB); the ceiling stays %s\n",
+			CeilingEnv, v, MinCeilingMB, MaxCeilingMB, FormatSize(MemoryCeiling))
+		return MemoryCeiling
+	}
+	return mb << 20
+}
 
 // interval is the time between two samples of the watchdog.
 const interval = 20 * time.Millisecond

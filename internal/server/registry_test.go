@@ -14,11 +14,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/probe"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testplans"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/textout"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan/sqlserver"
 )
+
+// TestMain makes the test binary the child process of probe.Check, for the
+// tests that set textout.Admit: the child runs this package's Extra.
+func TestMain(m *testing.M) {
+	probe.ChildMain()
+	os.Exit(m.Run())
+}
 
 // copyPlan copies a corpus plan into dir under the name name and returns the
 // bytes written.
@@ -715,5 +724,159 @@ func TestHarmCommandLineLinkAllowed(t *testing.T) {
 	e, err := NewRegistry("").AddFile(link)
 	if err != nil || e.Err != "" || e.Plan == nil {
 		t.Fatalf("AddFile of a link: %+v, %v; want the plan loaded", e, err)
+	}
+}
+
+// setAdmit makes every load of the test go through probe.Check first, as
+// main does.
+func setAdmit(t *testing.T) {
+	t.Helper()
+	old := textout.Admit
+	textout.Admit = probe.Check
+	t.Cleanup(func() { textout.Admit = old })
+}
+
+// setMaxHeldWeight sets MaxHeldWeight for the test.
+func setMaxHeldWeight(t *testing.T, n int64) {
+	t.Helper()
+	old := MaxHeldWeight
+	MaxHeldWeight = n
+	t.Cleanup(func() { MaxHeldWeight = old })
+}
+
+// TestHarmProbeAdmitsLarge: the 50 MB plan built from the corpus is
+// admitted by the child, which runs this package's Extra, with a weight of
+// at least 32 MiB; the check and a local load take under 40 s together.
+func TestHarmProbeAdmitsLarge(t *testing.T) {
+	data := testplans.Plan50MB(t)
+	t.Logf("plan of %d bytes", len(data))
+	var w int64
+	var err, lerr error
+	testplans.WithinTime(t, 40*time.Second, func() {
+		w, err = probe.Check("big.sqlplan", data, nil, plan.EngineSQLServer)
+		if err == nil {
+			_, lerr = textout.LoadBytes("big.sqlplan", data, nil, plan.EngineSQLServer)
+		}
+	})
+	if err != nil {
+		t.Fatalf("Check: %v, want admitted", err)
+	}
+	if lerr != nil {
+		t.Fatalf("local load: %v", lerr)
+	}
+	t.Logf("weight %.1f MiB", float64(w)/(1<<20))
+	if w < 32<<20 {
+		t.Errorf("weight %d (%.1f MiB), want at least 32 MiB", w, float64(w)/(1<<20))
+	}
+}
+
+// TestHarmProbeFolderEntry: a folder holding a valid plan and the slow
+// plan, with a 1 s Timeout: AddFolder returns, the valid plan is loaded,
+// the slow one carries the refusal, and the plan list answers 200.
+func TestHarmProbeFolderEntry(t *testing.T) {
+	setAdmit(t)
+	old := probe.Timeout
+	probe.Timeout = time.Second
+	t.Cleanup(func() { probe.Timeout = old })
+	dir := t.TempDir()
+	copyPlan(t, "lab/panel1/row_par.sqlplan", dir, "row_par.sqlplan")
+	if err := os.WriteFile(filepath.Join(dir, "slow.sqlplan"), testplans.SlowPlan(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newFolderRegistry(t)
+	if _, _, err := r.AddFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]*Entry{}
+	for _, e := range r.List() {
+		byName[e.Name] = e
+	}
+	if e := byName["row_par.sqlplan"]; e == nil || e.Plan == nil || e.Err != "" {
+		t.Errorf("row_par.sqlplan: entry %v, want loaded", e != nil && e.Plan != nil)
+	}
+	if e := byName["slow.sqlplan"]; e == nil || e.Plan != nil || !strings.Contains(e.Err, "took longer than 1 s") {
+		if e == nil {
+			t.Fatal("slow.sqlplan: no entry")
+		}
+		t.Errorf("slow.sqlplan: loaded %v, error %q; want the refusal naming 1 s", e.Plan != nil, e.Err)
+	}
+	s, err := New(r, LoadSettings(io.Discard))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := s.Listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	host := strings.TrimPrefix(u, "http://")
+	host = host[:strings.Index(host, "/")]
+	req := httptest.NewRequest("GET", "/api/v1/plans", nil)
+	req.Host = host
+	req.Header.Set("X-Spa-Token", s.token)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("GET /api/v1/plans: %d, want 200", rec.Code)
+	}
+}
+
+// TestHarmHeldWeightCap: with MaxHeldWeight at 80 MiB, a folder of four
+// copies of the expression plan of 1,500 (about 35 MiB of weight each)
+// holds two loaded and two NotLoaded.
+func TestHarmHeldWeightCap(t *testing.T) {
+	setAdmit(t)
+	setMaxHeldWeight(t, 80<<20)
+	dir := t.TempDir()
+	data := testplans.ExpressionPlan(1500)
+	for i := range 4 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("e%d.sqlplan", i)), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := newFolderRegistry(t)
+	if _, _, err := r.AddFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	loaded, notLoaded := 0, 0
+	for _, e := range r.List() {
+		switch {
+		case e.Plan != nil:
+			loaded++
+		case e.NotLoaded:
+			notLoaded++
+		default:
+			t.Errorf("%s: neither loaded nor NotLoaded: %q", e.Name, e.Err)
+		}
+	}
+	if loaded != 2 || notLoaded != 2 {
+		t.Errorf("%d loaded, %d NotLoaded; want 2 and 2", loaded, notLoaded)
+	}
+}
+
+// TestHarmHeldWeightCapUpload: with MaxHeldWeight at 80 MiB, the third
+// upload of the expression plan of 1,500 is refused with an error naming
+// both caps.
+func TestHarmHeldWeightCapUpload(t *testing.T) {
+	setAdmit(t)
+	setMaxHeldWeight(t, 80<<20)
+	data := testplans.ExpressionPlan(1500)
+	r := NewRegistry("")
+	for i := range 2 {
+		if _, err := r.AddUpload(fmt.Sprintf("e%d.sqlplan", i), data, nil); err != nil {
+			t.Fatalf("upload %d: %v", i+1, err)
+		}
+	}
+	_, err := r.AddUpload("e2.sqlplan", data, nil)
+	if err == nil || !strings.Contains(err.Error(), "128 MiB of files") || !strings.Contains(err.Error(), "80 MiB of memory") {
+		t.Errorf("third upload: %v, want an error naming both caps", err)
+	}
+}
+
+// TestHarmExtraSet: the package sets probe.Extra, so that the child runs
+// the per-request passes of the server.
+func TestHarmExtraSet(t *testing.T) {
+	if probe.Extra == nil {
+		t.Error("probe.Extra is nil after the package's init")
 	}
 }

@@ -3,13 +3,16 @@ package textout
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testplans"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 )
 
@@ -360,5 +363,27 @@ func TestTextReadsOverviewFields(t *testing.T) {
 	}
 	if out := text(t, p); !strings.Contains(out, "SET options not at their default: ANSI_NULLS false.") {
 		t.Errorf("text lacks the non-default SET line:\n%s", out)
+	}
+}
+
+// TestHarmTextAllRows: Text with every row (math.MaxInt32, as the child
+// process prints it) on a serial actual statement of 40,000 Table Scans
+// under a Concatenation, one thread of counters each, takes under 2 s. On
+// the 1.0 code topSegments walked every node once per printed row: 20,000
+// scans took 2.6 s and 54,000 took 42 s.
+func TestHarmTextAllRows(t *testing.T) {
+	p, err := LoadBytes("rows.sqlplan", testplans.CounterScanPlan(40_000, 1, 1), nil, plan.EngineSQLServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	testplans.WithinTime(t, 2*time.Second, func() {
+		err = Text(&buf, p, math.MaxInt32)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(buf.String(), ". segment at node "); n < 40_000 {
+		t.Errorf("%d segment rows printed, want at least 40,000: check the plan's shape", n)
 	}
 }

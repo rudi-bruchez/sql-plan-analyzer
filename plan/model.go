@@ -36,6 +36,10 @@ type Plan struct {
 	Source        string       `json:"source"`
 	CompanionText string       `json:"companionText"`
 	Statements    []*Statement `json:"statements"`
+	// Weight is the live heap the plan took when it was loaded in the
+	// child process (internal/probe), in bytes: what the registry counts
+	// toward its cap on held memory. 0 when no child measured it.
+	Weight int64 `json:"-"`
 }
 
 // Statement is one statement of a plan.

@@ -92,9 +92,10 @@ func runCeiling(t *testing.T, bin, plan, mb string) (int, string, time.Duration)
 	return 0, "", 0
 }
 
-// A legitimate-shaped plan that needs more than the ceiling stops the
-// binary with status 3 and a message naming the ceiling and the file; the
-// same plan under a 3 GiB ceiling loads.
+// A legitimate-shaped plan whose analysis needs more than the child's
+// ceiling (3/5 of the tool's: 76 MiB under 128 MiB) is refused by the child
+// before the tool loads it: status 1 and a message naming 76 MiB and the
+// file. The same plan under a 3 GiB ceiling loads.
 func TestHarmCeilingProcess(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "sql-plan-analyzer")
@@ -105,8 +106,8 @@ func TestHarmCeilingProcess(t *testing.T) {
 	plan := ceilingPlan(t, dir)
 
 	status, stderr, elapsed := runCeiling(t, bin, plan, "128")
-	if status != 3 || !strings.Contains(stderr, "memory ceiling of 128 MiB") || !strings.Contains(stderr, "ceiling.sqlplan") {
-		t.Errorf("SPA_MEMORY_CEILING_MB=128: status %d, stderr %q; want 3 and a message naming 128 MiB and ceiling.sqlplan", status, stderr)
+	if status != 1 || !strings.Contains(stderr, "needed more than 76 MiB") || !strings.Contains(stderr, "ceiling.sqlplan") {
+		t.Errorf("SPA_MEMORY_CEILING_MB=128: status %d, stderr %q; want 1 and a message naming 76 MiB and ceiling.sqlplan", status, stderr)
 	}
 	if elapsed > 30*time.Second {
 		t.Errorf("SPA_MEMORY_CEILING_MB=128: stopped after %v, want under 30 s", elapsed)
@@ -115,6 +116,31 @@ func TestHarmCeilingProcess(t *testing.T) {
 	status, stderr, _ = runCeiling(t, bin, plan, "3072")
 	if status != 0 {
 		t.Errorf("SPA_MEMORY_CEILING_MB=3072: status %d, stderr %q; want 0", status, stderr)
+	}
+}
+
+// TestHarmCeilingExitWiring: the function the watchdog calls past the
+// ceiling writes its message to stderr and exits with status 3. No process
+// test reaches the tool's own stop any more, since the child refuses first.
+func TestHarmCeilingExitWiring(t *testing.T) {
+	oldExit, oldStderr := exit, os.Stderr
+	t.Cleanup(func() { exit, os.Stderr = oldExit, oldStderr })
+	code := -1
+	exit = func(c int) { code = c }
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	os.Stderr = f
+	ceilingExit("m")
+	os.Stderr = oldStderr
+	data, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(data)) != "m" || code != 3 {
+		t.Errorf("stderr %q, exit %d; want m and 3", data, code)
 	}
 }
 
@@ -141,7 +167,7 @@ func TestHarmCeilingEnv(t *testing.T) {
 			}
 			return ""
 		}
-		got := ceilingFromEnv(getenv, &warn)
+		got := memguard.CeilingFromEnv(getenv, &warn)
 		if got != c.want || (warn.Len() > 0) != c.warn {
 			t.Errorf("SPA_MEMORY_CEILING_MB=%q: ceiling %d, warning %q; want %d, warning %v", c.value, got, warn.String(), c.want, c.warn)
 		}

@@ -6,11 +6,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testplans"
+	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan/sqlserver"
 )
 
@@ -180,5 +185,84 @@ func TestHarmLoadEngineReadOnce(t *testing.T) {
 	t.Logf("ReadLimited of %d bytes allocated %d (%.2f times)", size, alloc, float64(alloc)/size)
 	if float64(alloc) > 1.2*size {
 		t.Errorf("ReadLimited of %d bytes allocated %d, over 1.2 times the file", size, alloc)
+	}
+}
+
+// TestHarmDetectBounded: engine detection of a file without a plan
+// extension reads JSON a token at a time. A 60 MB array of zeros is ruled
+// out at its first number, allocating under 16 MiB; 60 MB of an object
+// whose first key holds a long array before its Plan key is recognized in
+// under 15 s, its live heap staying under 64 MiB above the start (decoding
+// the same text into values holds several hundred MiB); text trailing the
+// JSON value rules it out, as on the 1.0 code.
+func TestHarmDetectBounded(t *testing.T) {
+	const size = 60_000_000
+	zeros := make([]byte, 0, size+2)
+	zeros = append(zeros, '[')
+	for len(zeros) < size-1 {
+		zeros = append(zeros, '0', ',')
+	}
+	zeros = append(zeros, '0', ']')
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := DetectEngine("x.txt", zeros)
+	runtime.ReadMemStats(&after)
+	if got != "" {
+		t.Errorf("array of zeros: engine %q, want none", got)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc >= 16<<20 {
+		t.Errorf("array of zeros: %d bytes allocated, want under 16 MiB", alloc)
+	}
+	zeros = nil
+
+	defer debug.SetGCPercent(debug.SetGCPercent(10))
+	ones := make([]byte, 0, size+32)
+	ones = append(ones, `[{"a":[`...)
+	for len(ones) < size {
+		ones = append(ones, '1', ',')
+	}
+	ones = append(ones, `1],"Plan":{}}]`...)
+	runtime.GC()
+	heap := func() uint64 {
+		s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+		metrics.Read(s)
+		return s[0].Value.Uint64()
+	}
+	start := heap()
+	var peak uint64
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			if v := heap(); v > peak {
+				peak = v
+			}
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	testplans.WithinTime(t, 15*time.Second, func() {
+		got = DetectEngine("x.txt", ones)
+	})
+	close(done)
+	wg.Wait()
+	if got != plan.EnginePostgres {
+		t.Errorf("object with Plan after a long array: engine %q, want postgres", got)
+	}
+	if peak > start && peak-start >= 64<<20 {
+		t.Errorf("live heap rose %d MiB during detection, want under 64 MiB", (peak-start)>>20)
+	}
+	t.Logf("live heap rose %d MiB", (max(peak, start)-start)>>20)
+	runtime.KeepAlive(ones)
+
+	if got := DetectEngine("x.txt", []byte(`[{"Plan":{}}] trailing`)); got != "" {
+		t.Errorf("trailing text: engine %q, want none", got)
 	}
 }
