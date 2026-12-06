@@ -328,3 +328,32 @@ func TestHarmProbeParentDeath(t *testing.T) {
 		t.Errorf("child %d still running 1 s after its parent died", pid)
 	}
 }
+
+// TestHarmProbeChildName: on Linux, the child's command line, what ps
+// lists, is ChildName, not /proc/self/exe.
+func TestHarmProbeChildName(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads /proc")
+	}
+	setTimeout(t, time.Minute)
+	pids := make(chan int, 1)
+	started = func(pid int) { pids <- pid }
+	t.Cleanup(func() { started = nil })
+	done := make(chan struct{})
+	go func() {
+		Check("slow.sqlplan", testplans.SlowPlan(), nil, plan.EngineSQLServer)
+		close(done)
+	}()
+	pid := <-pids
+	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if p, err := os.FindProcess(pid); err == nil {
+		p.Kill()
+	}
+	<-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimRight(string(cmdline), "\x00"); got != ChildName {
+		t.Errorf("child command line %q, want %q", got, ChildName)
+	}
+}

@@ -77,6 +77,11 @@ const outputCap = 64 << 10
 // parent's kill, which a test can then see.
 var noChildTimer bool
 
+// ChildName is the child's argv[0], what ps lists for it. The child runs
+// the tool's own binary, by the path /proc/self/exe on Linux, which ps
+// would show as is.
+const ChildName = "sql-plan-analyzer (probe)"
+
 // Environment of the child.
 const (
 	childEnv   = "SPA_PROBE_CHILD"
@@ -148,6 +153,9 @@ func Check(name string, data, companion []byte, engine plan.Engine) (int64, erro
 	ctx, cancel := context.WithTimeout(stopping(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe)
+	// The path run stays exe; the name is what ps shows, so a user can
+	// tell the child from the tool.
+	cmd.Args = []string{ChildName}
 	cmd.Env = append(os.Environ(),
 		childEnv+"=1",
 		ceilingEnv+"="+strconv.Itoa(ceilingMB),

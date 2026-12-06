@@ -299,3 +299,36 @@ func TestHarmCommandLinePipe(t *testing.T) {
 		t.Errorf("output on the FIFO differs from the output on the file after the first line:\n%s\n---\n%s", g, w)
 	}
 }
+
+// TestHarmEntryCapMessagePlural: the count of files skipped past the
+// entry cap agrees with its noun, one file as several.
+func TestHarmEntryCapMessagePlural(t *testing.T) {
+	data, err := os.ReadFile(testcorpus.Path(t, "lab/panel1/row_serial.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := server.MaxEntries
+	server.MaxEntries = 1
+	t.Cleanup(func() { server.MaxEntries = old })
+	for _, c := range []struct {
+		files int
+		want  string
+	}{
+		{2, "1 file beyond the 1-entry cap was skipped\n"},
+		{3, "2 files beyond the 1-entry cap were skipped\n"},
+	} {
+		dir := t.TempDir()
+		for i := range c.files {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("p%d.sqlplan", i)), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reg := server.NewRegistry("")
+		var stderr bytes.Buffer
+		addArgs(context.Background(), reg, []string{dir}, false, &stderr)
+		reg.Close()
+		if stderr.String() != c.want {
+			t.Errorf("%d files at a cap of 1: stderr %q, want %q", c.files, stderr.String(), c.want)
+		}
+	}
+}

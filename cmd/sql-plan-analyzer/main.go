@@ -203,7 +203,11 @@ func addArgs(ctx context.Context, reg *server.Registry, args []string, watch boo
 			var skipped int
 			_, skipped, err = reg.AddFolder(a)
 			if skipped > 0 {
-				fmt.Fprintf(stderr, "%d files beyond the %s-entry cap were skipped\n", skipped, server.FormatCount(server.MaxEntries))
+				files, were := "files", "were"
+				if skipped == 1 {
+					files, were = "file", "was"
+				}
+				fmt.Fprintf(stderr, "%d %s beyond the %s-entry cap %s skipped\n", skipped, files, server.FormatCount(server.MaxEntries), were)
 			}
 			if watch && err == nil {
 				go server.NewWatcher(reg, a).Run(ctx, 2*time.Second)

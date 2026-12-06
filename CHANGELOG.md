@@ -18,11 +18,18 @@ Hardening: a crafted plan could exhaust memory or make the tool read files it sh
 - A self time is left unknown when a thread lacks its time counter, instead of being computed from the threads that have one.
 - Idle connections are closed after 120 s, and the plan list and JSON output are streamed.
 - Each plan is analyzed first in a child process under a 120 s deadline and three fifths of the memory ceiling, and the plans held are capped at a quarter of the ceiling.
+- Without a usable statement CpuTime, an operator whose self CPU is unknown leaves every operator without a CPU or combined share, instead of a share of a partial sum.
+- An `ActualRows` or `EstimateRows` that cannot be read is shown as not available instead of 0 rows.
 
 ### Changed
 
 - With `-format`, each file is analyzed in a child before it is read, so a folder costs about two loads per file.
 - The plans held are limited by their memory weight (768 MiB at the default ceiling) as well as by their files (128 MiB).
+- The child process is listed as `sql-plan-analyzer (probe)` by `ps`.
+
+### Fixed
+
+- A watched folder deleted and created again under the same name is read again; one replaced by a link is still not followed, and stderr says so once.
 
 ## 1.0.0 (2026-12-05)
 
