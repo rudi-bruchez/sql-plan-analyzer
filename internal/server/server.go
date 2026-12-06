@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/layout"
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/textout"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan/analysis"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan/sqlserver"
@@ -104,11 +106,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	// shutdown goroutine ends and Serve returns the error.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	srv := &http.Server{
-		Handler:           s.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
-	}
+	srv := s.httpServer()
+	srv.BaseContext = func(net.Listener) context.Context { return ctx }
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -126,6 +125,25 @@ func (s *Server) Serve(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// ReadHeaderTimeout bounds the reading of a request's headers, so that a
+// client sending them slowly cannot hold a connection open.
+const ReadHeaderTimeout = 5 * time.Second
+
+// IdleTimeout closes a keep-alive connection that sends no request for
+// that long, so that idle connections do not pile up. There is no
+// ReadTimeout or WriteTimeout: the events stream is long-lived, and a
+// statement response of 180 MB may take long to write.
+const IdleTimeout = 120 * time.Second
+
+// httpServer returns the http.Server of Serve, without its BaseContext.
+func (s *Server) httpServer() *http.Server {
+	return &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: ReadHeaderTimeout,
+		IdleTimeout:       IdleTimeout,
+	}
 }
 
 // Handler returns the routes behind the security layers: headers first, so
@@ -267,10 +285,38 @@ func (s *Server) serveFile(w http.ResponseWriter, name string) {
 	w.Write(data)
 }
 
+// encodeErrorMessage is the body of the 500 answered when a response
+// cannot be encoded; the error itself goes to stderr only.
+const encodeErrorMessage = "internal error: cannot encode the response"
+
+// headerWriter sends the status header on its first Write, so that a
+// response which fails to encode before anything is written can still
+// answer an error.
+type headerWriter struct {
+	w      http.ResponseWriter
+	status int
+	sent   bool
+}
+
+func (h *headerWriter) Write(p []byte) (int, error) {
+	if !h.sent {
+		h.sent = true
+		h.w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		h.w.WriteHeader(h.status)
+	}
+	return h.w.Write(p)
+}
+
+// writeJSON sends v as JSON followed by a newline. The Encoder writes
+// only once the whole value is encoded, so a failure has written nothing
+// and answers 500; json.Marshal would hold one more copy of a statement
+// response that can reach 180 MB.
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	hw := &headerWriter{w: w, status: status}
+	if err := json.NewEncoder(hw).Encode(v); err != nil && !hw.sent {
+		log.Printf("server: encoding a response: %v", err)
+		http.Error(w, encodeErrorMessage, http.StatusInternalServerError)
+	}
 }
 
 // PlanItem is one entry of the plan list: the Entry without its plan and
@@ -334,8 +380,29 @@ func items(es []*Entry) []PlanItem {
 	return out
 }
 
+// listPlans writes the plan list one item at a time, so that its peak is
+// one item and not the whole list: at the MaxEntries cap with folder paths
+// near 3,900 bytes, the whole list encodes to about 80 MB. The bytes are
+// those of the whole list encoded at once. The 200 is sent with "[", so an
+// item that fails to encode ends the response early and is logged.
 func (s *Server) listPlans(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, items(s.reg.List()))
+	hw := &headerWriter{w: w, status: http.StatusOK}
+	var buf bytes.Buffer
+	if _, err := io.WriteString(hw, "["); err != nil {
+		return
+	}
+	for i, e := range s.reg.List() {
+		if i > 0 {
+			if _, err := io.WriteString(hw, ","); err != nil {
+				return
+			}
+		}
+		if err := textout.EncodeTo(hw, &buf, itemOf(e)); err != nil {
+			log.Printf("server: encoding the plan list: %v", err)
+			return
+		}
+	}
+	io.WriteString(hw, "]\n")
 }
 
 // loadedPlan returns the entry of the request's {id} and its plan, or

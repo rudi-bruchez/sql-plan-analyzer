@@ -1087,3 +1087,72 @@ func TestHarmRawRefusedForFailedParse(t *testing.T) {
 		}
 	}
 }
+
+// TestHarmIdleTimeoutSet: the server closes idle keep-alive connections
+// after 120 s and keeps its 5 s limit on reading a request's headers.
+func TestHarmIdleTimeoutSet(t *testing.T) {
+	ts := newTestServer(t)
+	srv := ts.httpServer()
+	if srv.IdleTimeout != 120*time.Second || srv.ReadHeaderTimeout != 5*time.Second {
+		t.Errorf("IdleTimeout %v, ReadHeaderTimeout %v; want 2m0s and 5s", srv.IdleTimeout, srv.ReadHeaderTimeout)
+	}
+	if srv.ReadTimeout != 0 || srv.WriteTimeout != 0 {
+		t.Errorf("ReadTimeout %v, WriteTimeout %v; want none, the events stream is long-lived", srv.ReadTimeout, srv.WriteTimeout)
+	}
+}
+
+// TestHarmWriteJSONEncodeError: a value that cannot be encoded answers 500
+// with a fixed message, and nothing of the value is sent.
+func TestHarmWriteJSONEncodeError(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeJSON(rec, http.StatusOK, map[string]float64{"x": math.NaN()})
+	if want := "internal error: cannot encode the response\n"; rec.Code != http.StatusInternalServerError || rec.Body.String() != want {
+		t.Errorf("writeJSON of NaN: status %d, body %q; want 500 and %q", rec.Code, rec.Body.String(), want)
+	}
+}
+
+// maxWriteRecorder records the largest single Write.
+type maxWriteRecorder struct {
+	*httptest.ResponseRecorder
+	maxWrite int
+}
+
+func (m *maxWriteRecorder) Write(p []byte) (int, error) {
+	m.maxWrite = max(m.maxWrite, len(p))
+	return m.ResponseRecorder.Write(p)
+}
+
+// TestHarmListStreams: the plan list is written one item at a time, with
+// the same bytes as the whole list encoded at once.
+func TestHarmListStreams(t *testing.T) {
+	data, err := os.ReadFile(testcorpus.Path(t, "lab/capture/forced_qs.sqlplan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 5132 {
+		t.Fatalf("forced_qs.sqlplan is %d bytes, want 5,132", len(data))
+	}
+	ts := newTestServer(t)
+	for range 2_000 {
+		if _, err := ts.reg.AddUpload("forced_qs.sqlplan", data, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := json.Marshal(items(ts.reg.List()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, '\n')
+	req := httptest.NewRequest("GET", "/api/v1/plans", nil)
+	req.Host = ts.host
+	req.Header.Set("X-Spa-Token", ts.token)
+	rec := &maxWriteRecorder{ResponseRecorder: httptest.NewRecorder()}
+	ts.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), want) {
+		t.Fatalf("GET /api/v1/plans: status %d, %d bytes; want 200 and the %d bytes of json.Marshal plus a newline", rec.Code, rec.Body.Len(), len(want))
+	}
+	t.Logf("list of %d bytes, largest write %d bytes", len(want), rec.maxWrite)
+	if rec.maxWrite > 64<<10 {
+		t.Errorf("largest write %d bytes, want at most 64 KiB", rec.maxWrite)
+	}
+}
