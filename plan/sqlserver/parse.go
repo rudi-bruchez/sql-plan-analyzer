@@ -124,6 +124,19 @@ func (e *elem) num(name string) float64 {
 	return f
 }
 
+// intAttr reads an attribute as an int: a value that is absent, not a number
+// or beyond math.MaxInt32 in absolute value gives 0, since Go's conversion of
+// an out-of-range float to int is implementation-defined (on amd64 it gives
+// the minimum int64). IDs, thread numbers and degrees of parallelism in real
+// plans are far below that bound.
+func (e *elem) intAttr(name string) int {
+	f := e.num(name)
+	if math.Abs(f) > math.MaxInt32 {
+		return 0
+	}
+	return int(f)
+}
+
 func (e *elem) numPtr(name string) *float64 {
 	v, ok := e.attr(name)
 	if !ok {
@@ -475,7 +488,7 @@ func (b *builder) statement(el *elem, kind string, parent int) (*plan.Statement,
 	st.Index = len(b.p.Statements)
 	st.ParentIndex = parent
 	st.Kind = kind
-	st.ID = int(el.num("StatementId"))
+	st.ID = el.intAttr("StatementId")
 	st.Text = el.str("StatementText")
 	st.TextTruncated = utf8.RuneCountInString(st.Text) >= truncatedLength
 	st.TextSource = "plan"
@@ -547,7 +560,7 @@ func (b *builder) queryPlan(st *plan.Statement, qp *elem) error {
 	for _, a := range qp.attrs {
 		st.Attributes = append(st.Attributes, plan.Attribute{Name: "QueryPlan." + a.Name.Local, Value: a.Value, Group: groupOther})
 	}
-	st.DOP = int(qp.num("DegreeOfParallelism"))
+	st.DOP = qp.intAttr("DegreeOfParallelism")
 	if qts := qp.child("QueryTimeStats"); qts != nil {
 		st.ElapsedMs = qts.numPtr("ElapsedTime")
 		st.CPUMs = qts.numPtr("CpuTime")
@@ -675,7 +688,7 @@ func (b *builder) relOp(st *plan.Statement, el *elem, parent *plan.Node) error {
 		return overLimit("plan over the %d operators per statement limit, refused", MaxOperatorsPerStatement)
 	}
 	n := plan.NewNode()
-	n.ID = int(el.num("NodeId"))
+	n.ID = el.intAttr("NodeId")
 	n.PhysicalOp = el.str("PhysicalOp")
 	n.LogicalOp = el.str("LogicalOp")
 	n.EstimatedMode = el.str("EstimatedExecutionMode")
@@ -798,7 +811,7 @@ func (b *builder) threads(n *plan.Node, rti *elem) {
 	}
 	for _, t := range rti.all("RunTimeCountersPerThread") {
 		tc := plan.ThreadCounters{
-			Thread:          int(t.num("Thread")),
+			Thread:          t.intAttr("Thread"),
 			Rows:            t.num("ActualRows"),
 			Executions:      t.num("ActualExecutions"),
 			ElapsedMs:       t.numPtr("ActualElapsedms"),

@@ -77,6 +77,7 @@ func TestHarmNoNonFiniteInOutput(t *testing.T) {
 		{"1e308", setAttrs(doc, "1e308", nil, nil)},
 		{"-1e308", setAttrs(doc, "-1e308", nil, nil)},
 		{"1e-300", setAttrs(doc, "1e-300", nil, nil)},
+		{"ids 1e20", setAttrs(doc, "1e20", nil, []string{"NodeId", "Thread", "StatementId", "DegreeOfParallelism"})},
 		{"mixed", mixed("2e30", "5e-31")},
 		{"mixed reversed", mixed("5e-31", "2e30")},
 	}
@@ -100,6 +101,12 @@ func TestHarmNoNonFiniteInOutput(t *testing.T) {
 			for _, bad := range []string{"NaN", "Inf"} {
 				if i := strings.Index(b.String(), bad); i >= 0 {
 					t.Errorf("text output holds %q near %q", bad, b.String()[max(0, i-40):min(len(b.String()), i+40)])
+				}
+			}
+			for _, out := range []string{j.String(), b.String()} {
+				// the value of an out-of-range float to int conversion on amd64
+				if strings.Contains(out, "-9223372036854775808") || strings.Contains(out, "9223372036854775807") {
+					t.Error("an output holds an out-of-range integer")
 				}
 			}
 			if v.name != "mixed" {

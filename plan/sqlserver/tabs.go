@@ -129,7 +129,7 @@ func newTabCtx(st *plan.Statement, qp *elem) *tabCtx {
 		return nil
 	}
 	for i, n := range st.Nodes {
-		if int(els[i].num("NodeId")) != n.ID {
+		if els[i].intAttr("NodeId") != n.ID {
 			return nil
 		}
 		tc.rel[n] = els[i]
