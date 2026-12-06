@@ -24,7 +24,7 @@ Hardening: a crafted plan could exhaust memory or make the tool read files it sh
 - With `-format`, each file is analyzed in a child before it is read, so a folder costs about two loads per file.
 - The plans held are limited by their memory weight (768 MiB at the default ceiling) as well as by their files (128 MiB).
 
-
+## 1.0.0 (2026-12-05)
 
 First release, for SQL Server plans.
 
