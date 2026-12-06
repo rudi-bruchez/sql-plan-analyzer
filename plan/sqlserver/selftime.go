@@ -179,6 +179,19 @@ func sumValues(per map[int]float64) *float64 {
 	return &s
 }
 
+// selfCPUUnknown reports whether n has counters but no self CPU: its own
+// threads or a child's contribution lack the CPU value.
+func selfCPUUnknown(n *plan.Node) bool { return hasCounters(n) && n.SelfCPUMs == nil }
+
+func selfCPUUnknownIn(st *plan.Statement) bool {
+	for _, n := range st.Nodes {
+		if selfCPUUnknown(n) {
+			return true
+		}
+	}
+	return false
+}
+
 // unexplainedWaitShare is the share of the statement elapsed above which an
 // exchange wait not explained by its branch is listed as its own row of Top
 // Operations and of the text output (spec 8.1.2).
@@ -221,8 +234,11 @@ func computeSelfTimes(st *plan.Statement) {
 			continue
 		}
 		if n.Exchange {
+			// An exchange lacking the elapsed time on one of its own
+			// threads has neither a raw elapsed nor a wait: the maximum of
+			// the values present would pass for the whole.
 			ownElapsed := threadValues(n, elapsed)
-			if m, ok := maxValue(ownElapsed); ok {
+			if m, ok := maxValue(ownElapsed); ok && !lacksValue(n, elapsed) {
 				n.ExchangeRawElapsedMs = &m
 				// Exchange wait not explained by its branch: the maximum of
 				// the consumer side elapsed, each thread capped at the
@@ -234,9 +250,9 @@ func computeSelfTimes(st *plan.Statement) {
 				if st.ElapsedMs != nil {
 					capped = min(m, *st.ElapsedMs)
 				}
-				// Unknown when the exchange or its branch lacks the
-				// elapsed time on one of their own threads.
-				known := !lacksValue(n, elapsed)
+				// Unknown when its branch lacks the elapsed time on one
+				// of its own threads.
+				known := true
 				sub := map[int]float64{}
 				for _, c := range n.Children {
 					v, ok := contribution(c, ownElapsed, elapsed)
@@ -282,7 +298,10 @@ func computeSelfTimes(st *plan.Statement) {
 	if st.CountersInconsistent {
 		return
 	}
-	if st.CPUMs != nil {
+	// The unattributed CPU is unknown when an operator with counters has an
+	// unknown self CPU: CpuTime minus a partial sum would show that
+	// operator's CPU as reported by none.
+	if st.CPUMs != nil && !selfCPUUnknownIn(st) {
 		var sum float64
 		for _, n := range st.Nodes {
 			if n.SelfCPUMs != nil {

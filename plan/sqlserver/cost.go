@@ -119,9 +119,11 @@ func computeCosts(st *plan.Statement) {
 	}
 	if root := st.Root(); root != nil {
 		sumSubtree(root, func(n *plan.Node) **float64 { return &n.LogicalReads }, func(n *plan.Node) **float64 { return &n.SegmentLogicalReads })
-		sumSubtree(root, func(n *plan.Node) **float64 { return &n.CPUShare }, func(n *plan.Node) **float64 { return &n.SegmentCPUShare })
+		// A subtree holding an operator whose self CPU is unknown has no
+		// CPU or combined segment share: a partial sum is not a measure.
+		sumSubtreeKnown(root, func(n *plan.Node) **float64 { return &n.CPUShare }, func(n *plan.Node) **float64 { return &n.SegmentCPUShare }, selfCPUUnknown)
 		sumSubtree(root, func(n *plan.Node) **float64 { return &n.IOShare }, func(n *plan.Node) **float64 { return &n.SegmentIOShare })
-		sumSubtree(root, func(n *plan.Node) **float64 { return &n.CombinedShare }, func(n *plan.Node) **float64 { return &n.SegmentCombinedShare })
+		sumSubtreeKnown(root, func(n *plan.Node) **float64 { return &n.CombinedShare }, func(n *plan.Node) **float64 { return &n.SegmentCombinedShare }, selfCPUUnknown)
 	}
 	computeVolumeShares(st)
 }
@@ -161,12 +163,22 @@ func computeVolumeShares(st *plan.Statement) {
 // the own field over the subtree, nil when no node of the subtree has it.
 // Shares add up: every node's share has the same denominator.
 func sumSubtree(n *plan.Node, own, seg func(*plan.Node) **float64) {
+	sumSubtreeKnown(n, own, seg, func(*plan.Node) bool { return false })
+}
+
+// sumSubtreeKnown is sumSubtree where a node for which unknown is true makes
+// the segment field of the node and of its ancestors nil. It reports whether
+// the subtree of n holds such a node.
+func sumSubtreeKnown(n *plan.Node, own, seg func(*plan.Node) **float64, unknown func(*plan.Node) bool) bool {
 	var sum *float64
 	if v := *own(n); v != nil {
 		sum = ptr(*v)
 	}
+	unk := unknown(n)
 	for _, c := range n.Children {
-		sumSubtree(c, own, seg)
+		if sumSubtreeKnown(c, own, seg, unknown) {
+			unk = true
+		}
 		if v := *seg(c); v != nil {
 			if sum == nil {
 				sum = ptr(0)
@@ -174,22 +186,28 @@ func sumSubtree(n *plan.Node, own, seg func(*plan.Node) **float64) {
 			*sum += *v
 		}
 	}
+	if unk {
+		sum = nil
+	}
 	*seg(n) = sum
+	return unk
 }
 
 // segments fills SegmentCPUMs, SegmentRows and SegmentDataBytes of n and its
 // descendants: sums over the subtree. Segment CPU is nil when no operator of
-// the subtree has a self CPU (or the plan has no operator times). Segment
-// rows, on a plan with actual rows, sum the actual rows of the operators
+// the subtree has a self CPU (or the plan has no operator times), and nil
+// when an operator of the subtree with counters has an unknown self CPU,
+// which the result reports: a partial sum is not a measure. Segment rows, on a plan with actual rows, sum the actual rows of the operators
 // that have them, never an estimate (a Compute Scalar without counters adds
 // nothing), so they have the basis of the actual rows share; nil when no
 // operator of the subtree has actual rows. On an estimated plan they sum the
 // estimated rows.
-func segments(n *plan.Node, times, actual bool) {
+func segments(n *plan.Node, times, actual bool) (cpuUnknown bool) {
 	var cpu, rows *float64
 	if times && n.SelfCPUMs != nil {
 		cpu = ptr(*n.SelfCPUMs)
 	}
+	cpuUnknown = times && selfCPUUnknown(n)
 	switch {
 	case !actual:
 		rows = ptr(n.EstTotalRows)
@@ -198,7 +216,9 @@ func segments(n *plan.Node, times, actual bool) {
 	}
 	bytes := *n.DataBytes
 	for _, c := range n.Children {
-		segments(c, times, actual)
+		if segments(c, times, actual) {
+			cpuUnknown = true
+		}
 		if c.SegmentCPUMs != nil {
 			if cpu == nil {
 				cpu = ptr(0)
@@ -213,7 +233,11 @@ func segments(n *plan.Node, times, actual bool) {
 		}
 		bytes += *c.SegmentDataBytes
 	}
+	if cpuUnknown {
+		cpu = nil
+	}
 	n.SegmentCPUMs, n.SegmentRows, n.SegmentDataBytes = cpu, rows, ptr(bytes)
+	return cpuUnknown
 }
 
 // computeShares fills the measured shares of a statement with operator times
@@ -250,7 +274,9 @@ func computeShares(st *plan.Statement) {
 			n.IOShare = ptr(val(n.LogicalReads) / ioDen)
 			shares = append(shares, *n.IOShare)
 		}
-		if len(shares) > 0 {
+		// An unknown self CPU gives no combined share: the I/O share
+		// alone would be ranked next to nodes that average both.
+		if len(shares) > 0 && !selfCPUUnknown(n) {
 			var s float64
 			for _, v := range shares {
 				s += v

@@ -606,3 +606,91 @@ func TestHarmSelfTimeUnchanged(t *testing.T) {
 		t.Errorf("Sort self elapsed %s, CPU %s; want 600 and 600", show(n.SelfElapsedMs), show(n.SelfCPUMs))
 	}
 }
+
+// TestHarmSelfTimeExchangeOwnElapsed: an exchange lacking the elapsed time
+// on one of its own threads has neither a raw elapsed nor a wait.
+func TestHarmSelfTimeExchangeOwnElapsed(t *testing.T) {
+	st := synthetic(t, rawOp(0, "Parallelism", []string{timed(0, 1000), untimed(1)},
+		rawOp(1, "Table Scan", []string{timed(1, 400)})))
+	n := mustNode(t, st, 0)
+	if n.UnexplainedExchangeWaitMs != nil || n.ExchangeRawElapsedMs != nil {
+		t.Errorf("wait %s, raw elapsed %s; want nil and nil", show(n.UnexplainedExchangeWaitMs), show(n.ExchangeRawElapsedMs))
+	}
+}
+
+// TestHarmSelfTimeExchangeOwnCPU: an exchange lacking the CPU time on one of
+// its own threads has no self CPU.
+func TestHarmSelfTimeExchangeOwnCPU(t *testing.T) {
+	st := synthetic(t, rawOp(0, "Parallelism", []string{timed(1, 1000), untimed(2)},
+		rawOp(1, "Table Scan", []string{timed(1, 400), timed(2, 400)})))
+	if n := mustNode(t, st, 0); n.SelfCPUMs != nil {
+		t.Errorf("exchange self CPU %s, want nil", show(n.SelfCPUMs))
+	}
+}
+
+// batchMode turns the row mode RelOps written by rawOp into batch mode ones.
+func batchMode(s string) string {
+	return strings.NewReplacer(`EstimatedExecutionMode="Row"`, `EstimatedExecutionMode="Batch"`, `ActualExecutionMode="Row"`, `ActualExecutionMode="Batch"`).Replace(s)
+}
+
+// TestHarmSelfTimeBatchZone: an untimed operator below a batch zone leaves
+// the row mode parent above the zone without a self time.
+func TestHarmSelfTimeBatchZone(t *testing.T) {
+	hm := strings.Replace(batchMode(rawOp(1, "Hash Match", []string{timed(0, 300)}, "CHILD")),
+		"CHILD", rawOp(2, "Table Scan", []string{untimed(0)}), 1)
+	st := synthetic(t, rawOp(0, "Sort", []string{timed(0, 1000)}, hm))
+	if n := mustNode(t, st, 0); n.SelfElapsedMs != nil || n.SelfCPUMs != nil {
+		t.Errorf("Sort self elapsed %s, CPU %s; want nil and nil", show(n.SelfElapsedMs), show(n.SelfCPUMs))
+	}
+}
+
+// TestHarmSelfTimeSegmentCPU: a subtree holding an operator whose self CPU is
+// unknown has no segment CPU and no segment CPU or combined share, even when
+// the segment root's own CPU is known (an exchange reads only its own
+// threads).
+func TestHarmSelfTimeSegmentCPU(t *testing.T) {
+	st := syntheticTimes(t, rawOp(0, "Parallelism", []string{timed(0, 100)},
+		rawOp(1, "Table Scan", []string{timed(1, 500), untimed(2)})), 1000, 1000)
+	x := mustNode(t, st, 0)
+	if !near(x.SelfCPUMs, 100, 0.01) {
+		t.Fatalf("exchange self CPU %s, want 100", show(x.SelfCPUMs))
+	}
+	if x.SegmentCPUMs != nil {
+		t.Errorf("SegmentCPUMs = %s, want nil", show(x.SegmentCPUMs))
+	}
+	if x.SegmentCPUShare != nil {
+		t.Errorf("SegmentCPUShare = %s, want nil", show(x.SegmentCPUShare))
+	}
+	if x.SegmentCombinedShare != nil {
+		t.Errorf("SegmentCombinedShare = %s, want nil", show(x.SegmentCombinedShare))
+	}
+}
+
+// TestHarmSelfTimeUnattributedCPU: an operator whose self CPU is unknown
+// leaves the unattributed CPU unknown, not CpuTime minus a partial sum.
+func TestHarmSelfTimeUnattributedCPU(t *testing.T) {
+	st := syntheticTimes(t, rawOp(0, "Nested Loops", []string{timed(0, 1000)},
+		rawOp(1, "Table Scan", []string{timed(0, 100)}),
+		rawOp(2, "Index Seek", []string{untimed(0)})), 1000, 1000)
+	if st.UnattributedCPUMs != nil || st.UnattributedCPUListed || st.UnattributedCPUShare != nil {
+		t.Errorf("unattributed CPU %s, listed %v, share %s; want nil, false, nil", show(st.UnattributedCPUMs), st.UnattributedCPUListed, show(st.UnattributedCPUShare))
+	}
+}
+
+// TestHarmSelfTimeCombinedShare: a node whose self CPU is unknown has no
+// combined share, not its I/O share alone.
+func TestHarmSelfTimeCombinedShare(t *testing.T) {
+	st := syntheticTimes(t, rawOp(0, "Concatenation", nil,
+		rawOp(1, "Table Scan", []string{untimed(0) + ` ActualLogicalReads="10"`}),
+		rawOp(2, "Table Scan", []string{timed(0, 500) + ` ActualLogicalReads="10"`})), 1000, 1000)
+	a, b := mustNode(t, st, 1), mustNode(t, st, 2)
+	if a.IOShare == nil {
+		t.Fatal("first scan IOShare = nil, want a value")
+	}
+	if a.CombinedShare != nil {
+		t.Errorf("first scan CombinedShare = %s, want nil", show(a.CombinedShare))
+	}
+	if b.CombinedShare == nil {
+		t.Error("second scan CombinedShare = nil, want a value")
+	}
+}
