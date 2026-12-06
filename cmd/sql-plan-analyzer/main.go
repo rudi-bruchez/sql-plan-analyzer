@@ -14,10 +14,12 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/memguard"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/server"
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/textout"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
@@ -33,8 +35,54 @@ const (
 	exitUnsupported = 2
 )
 
+// exitCeiling is the exit status of a stop by the memory ceiling.
+const exitCeiling = 3
+
+// The bounds of SPA_MEMORY_CEILING_MB. Under MinCeilingMB a plan cannot be
+// loaded at all; MaxCeilingMB (1 TiB) is a bound on typing mistakes, under
+// which no product of the ceiling overflows.
+const (
+	MinCeilingMB = 128
+	MaxCeilingMB = 1 << 20
+)
+
+// ceilingEnv names the environment variable that replaces the memory
+// ceiling, in MiB (tests, and users on small machines).
+const ceilingEnv = "SPA_MEMORY_CEILING_MB"
+
+// exit ends the process; tests replace it.
+var exit = os.Exit
+
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	stop := memguard.Start(ceilingFromEnv(os.Getenv, os.Stderr), ceilingExit)
+	status := run(os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	exit(status)
+}
+
+// ceilingExit stops the tool when the memory ceiling is passed: msg says
+// which ceiling and what was being loaded.
+func ceilingExit(msg string) {
+	fmt.Fprintln(os.Stderr, msg)
+	exit(exitCeiling)
+}
+
+// ceilingFromEnv returns the memory ceiling: SPA_MEMORY_CEILING_MB in MiB
+// when it is an integer from MinCeilingMB to MaxCeilingMB, otherwise
+// memguard.MemoryCeiling, with a warning on warn unless the variable is
+// empty.
+func ceilingFromEnv(getenv func(string) string, warn io.Writer) uint64 {
+	v := getenv(ceilingEnv)
+	if v == "" {
+		return memguard.MemoryCeiling
+	}
+	mb, err := strconv.ParseUint(v, 10, 64)
+	if err != nil || mb < MinCeilingMB || mb > MaxCeilingMB {
+		fmt.Fprintf(warn, "%s=%q ignored: want an integer from %d to %d (MiB); the ceiling stays %d MiB\n",
+			ceilingEnv, v, MinCeilingMB, MaxCeilingMB, uint64(memguard.MemoryCeiling)>>20)
+		return memguard.MemoryCeiling
+	}
+	return mb << 20
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -94,30 +142,42 @@ func run(args []string, stdout, stderr io.Writer) int {
 	w := bufio.NewWriter(stdout)
 	defer w.Flush()
 	for i, f := range files {
-		p, err := textout.LoadEngine(f, eng)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			if errors.Is(err, textout.ErrPostgresNotSupported) {
-				status = max(status, exitUnsupported)
-			} else {
-				status = max(status, exitError)
-			}
-			continue
-		}
-		if *format == "json" {
-			err = textout.JSON(w, p)
-		} else {
-			if i > 0 {
-				fmt.Fprintln(w)
-			}
-			err = textout.Text(w, p, *top)
-		}
-		if err != nil {
-			fmt.Fprintln(stderr, err)
+		st, fatal := formatOne(w, stderr, f, eng, *format, *top, i > 0)
+		if fatal {
 			return exitError
 		}
+		status = max(status, st)
 	}
 	return status
+}
+
+// formatOne loads the plan file f and writes its analysis to w, inside
+// memguard.Loading so that a ceiling stop while writing the output also
+// names the file. It returns the exit status for this file, and fatal when
+// the output could not be written.
+func formatOne(w, stderr io.Writer, f string, eng plan.Engine, format string, top int, sep bool) (status int, fatal bool) {
+	defer memguard.Loading(f)()
+	p, err := textout.LoadEngine(f, eng)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		if errors.Is(err, textout.ErrPostgresNotSupported) {
+			return exitUnsupported, false
+		}
+		return exitError, false
+	}
+	if format == "json" {
+		err = textout.JSON(w, p)
+	} else {
+		if sep {
+			fmt.Fprintln(w)
+		}
+		err = textout.Text(w, p, top)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError, true
+	}
+	return 0, false
 }
 
 // addArgs adds the files and folders of args to reg, and watches the

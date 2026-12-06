@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/memguard"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan/analysis"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan/sqlserver"
@@ -73,8 +74,11 @@ func isPostgresJSON(text []byte) bool {
 
 // LoadBytes reads a plan from its bytes, applies the companion text when
 // companion is non-nil, and runs the analysis rules on every statement.
-// An empty engine means detect it from name and data.
+// An empty engine means detect it from name and data. The whole of it,
+// parse and analysis, runs inside memguard.Loading, so that a ceiling stop
+// names the plan.
 func LoadBytes(name string, data, companion []byte, engine plan.Engine) (*plan.Plan, error) {
+	defer memguard.Loading(name)()
 	if engine == "" {
 		engine = DetectEngine(name, data)
 	}
