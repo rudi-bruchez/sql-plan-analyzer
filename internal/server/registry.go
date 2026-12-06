@@ -5,6 +5,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -150,8 +151,23 @@ type Registry struct {
 	// roots holds the folders read, each opened once, by absolute path:
 	// every read of a file found in a folder goes through its root, so the
 	// folder renamed and replaced by a link afterwards redirects nothing.
-	roots map[string]*os.Root
+	roots map[string]*folder
+	// warned holds, by folder, the last state reported on stderr for a
+	// folder whose path no longer names the folder opened, so that each
+	// state is said once.
+	warned map[string]string
 }
+
+// folder is a folder opened by the registry: its root, and the target of
+// the link its path was when it was first opened ("" for a real folder).
+type folder struct {
+	root *os.Root
+	link string
+}
+
+// warnOut receives the notices on folders whose path changed. It is a
+// variable so tests can read them.
+var warnOut io.Writer = os.Stderr
 
 // NewRegistry returns an empty registry. engine is the -engine override; an
 // empty engine means detect it per file.
@@ -161,7 +177,8 @@ func NewRegistry(engine plan.Engine) *Registry {
 		byID:   map[string]*Entry{},
 		byPath: map[string]string{},
 		subs:   map[int]chan struct{}{},
-		roots:  map[string]*os.Root{},
+		roots:  map[string]*folder{},
+		warned: map[string]string{},
 	}
 }
 
@@ -169,21 +186,107 @@ func NewRegistry(engine plan.Engine) *Registry {
 // it on the first call and returning the same root afterwards. When the
 // open fails (the folder does not exist yet), nothing is kept, so a later
 // call tries again.
+//
+// Each call checks that dir still names the folder opened. When dir now
+// names another real folder (the folder was deleted and created again),
+// that folder is opened in its place. When it names a link, or nothing,
+// the root kept is returned: its files are still read through it (none,
+// for a deleted folder), the link is never followed, and stderr says so
+// once. A folder first opened through a link (named on the command line)
+// is opened again only while its path is still a link with the same
+// target.
 func (r *Registry) folderRoot(dir string) (*os.Root, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if root, ok := r.roots[dir]; ok {
-		return root, nil
+	if f, ok := r.roots[dir]; ok {
+		return r.checkFolderLocked(dir, f), nil
 	}
-	root, err := os.OpenRoot(dir)
+	f, err := openFolder(dir)
 	if err != nil {
 		return nil, err
 	}
 	if r.roots == nil {
-		r.roots = map[string]*os.Root{}
+		r.roots = map[string]*folder{}
 	}
-	r.roots[dir] = root
-	return root, nil
+	r.roots[dir] = f
+	return f.root, nil
+}
+
+// openFolder opens the folder dir, recording the target of the link dir
+// is, if it is one.
+func openFolder(dir string) (*folder, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	f := &folder{root: root}
+	if st, err := os.Lstat(dir); err == nil && st.Mode()&fs.ModeSymlink != 0 {
+		f.link, _ = os.Readlink(dir)
+	}
+	return f, nil
+}
+
+// checkFolderLocked returns the root to read dir through, f being the
+// folder opened on it so far (see folderRoot). The caller holds r.mu.
+func (r *Registry) checkFolderLocked(dir string, f *folder) *os.Root {
+	held, _ := f.root.Stat(".") // nil when it fails: SameFile is then false
+	cur, err := os.Lstat(dir)
+	switch {
+	case err != nil:
+		r.warnLocked(dir, "gone", "the folder %s is gone; it is read again once a folder is created under that name\n")
+		return f.root
+	case cur.Mode()&fs.ModeSymlink != 0:
+		target, _ := os.Readlink(dir)
+		if f.link == "" || target != f.link {
+			r.warnLocked(dir, "link", "the folder %s was replaced by a link, which is not followed: the plans of the link's target are not read\n")
+			return f.root
+		}
+		if cur, err = os.Stat(dir); err != nil || !cur.IsDir() {
+			r.warnLocked(dir, "gone", "the folder %s is gone; it is read again once a folder is created under that name\n")
+			return f.root
+		}
+	case !cur.IsDir():
+		r.warnLocked(dir, "gone", "the folder %s is gone; it is read again once a folder is created under that name\n")
+		return f.root
+	}
+	if os.SameFile(held, cur) {
+		delete(r.warned, dir)
+		return f.root
+	}
+	// Another folder now has the name: open it, and keep it only if it is
+	// the one just checked (not swapped for a link in between).
+	nf, err := openFolder(dir)
+	if err != nil {
+		return f.root
+	}
+	if st, err := nf.root.Stat("."); err != nil || !os.SameFile(st, cur) || nf.link != f.link {
+		nf.root.Close()
+		return f.root
+	}
+	r.roots[dir] = nf
+	delete(r.warned, dir)
+	// A load holds loadSem from the moment it takes a root to its last
+	// read: the old root is closed once no load is running, so no load
+	// reads through a closed root.
+	go func(old *os.Root) {
+		loadSem <- struct{}{}
+		old.Close()
+		<-loadSem
+	}(f.root)
+	return nf.root
+}
+
+// warnLocked writes the notice format (with dir) to warnOut, unless state
+// is the last one reported for dir. The caller holds r.mu.
+func (r *Registry) warnLocked(dir, state, format string) {
+	if r.warned[dir] == state {
+		return
+	}
+	if r.warned == nil {
+		r.warned = map[string]string{}
+	}
+	r.warned[dir] = state
+	fmt.Fprintf(warnOut, format, dir)
 }
 
 // Close closes the folders the registry opened. A later read of a folder
@@ -191,11 +294,11 @@ func (r *Registry) folderRoot(dir string) (*os.Root, error) {
 func (r *Registry) Close() error {
 	r.mu.Lock()
 	roots := r.roots
-	r.roots = map[string]*os.Root{}
+	r.roots = map[string]*folder{}
 	r.mu.Unlock()
 	var errs []error
-	for _, root := range roots {
-		errs = append(errs, root.Close())
+	for _, f := range roots {
+		errs = append(errs, f.root.Close())
 	}
 	return errors.Join(errs...)
 }
