@@ -591,8 +591,54 @@ func TestHarmShareNilWhenUnknown(t *testing.T) {
 	if first.CombinedShare != nil {
 		t.Errorf("first scan CombinedShare = %s, want nil (no I/O share either)", show(first.CombinedShare))
 	}
-	if second.CPUShare == nil {
-		t.Error("second scan CPUShare = nil, want a value")
+	// The statement has no QueryTimeStats: the basis would be the sum of
+	// self CPU, which the first scan's unknown CPU makes partial, so the
+	// second scan has no CPU share either (final review ruling).
+	if second.CPUShare != nil || second.CombinedShare != nil {
+		t.Errorf("second scan CPUShare = %s, CombinedShare = %s; want nil and nil (the sum of self CPU is partial)", show(second.CPUShare), show(second.CombinedShare))
+	}
+	if st.ShareBasis != shareBasisSumSelfCPUUnknown {
+		t.Errorf("ShareBasis = %q, want %q", st.ShareBasis, shareBasisSumSelfCPUUnknown)
+	}
+	// On the statement's CpuTime the denominator is measured: the shares of
+	// the nodes whose self CPU is known stay.
+	st = syntheticTimes(t, rawOp(0, "Concatenation", nil,
+		rawOp(1, "Table Scan", []string{timed(0, 400)}),
+		rawOp(2, "Table Scan", []string{untimed(0)})), 1000, 1000)
+	if n := mustNode(t, st, 1); !near(n.CPUShare, 0.4, 1e-9) {
+		t.Errorf("on CpuTime, known scan CPUShare = %s, want 0.4", show(n.CPUShare))
+	}
+	if n := mustNode(t, st, 2); n.CPUShare != nil {
+		t.Errorf("on CpuTime, unknown scan CPUShare = %s, want nil", show(n.CPUShare))
+	}
+}
+
+// TestHarmSharePartialSum: the final review's shape. No QueryTimeStats, a
+// Concatenation at 1e8 ms of CPU over three scans, the second without CPU:
+// the Concatenation's self CPU is unknown, so the sum of self CPU would be
+// 41 ms and the first scan would show a 97.6 % share of a statement where
+// it did almost nothing. No node has a CPU, combined or segment CPU share.
+func TestHarmSharePartialSum(t *testing.T) {
+	st := synthetic(t, rawOp(0, "Concatenation", []string{timed(0, 100000000)},
+		rawOp(1, "Table Scan", []string{timed(0, 40) + ` ActualLogicalReads="10"`}),
+		rawOp(2, "Table Scan", []string{untimed(0) + ` ActualLogicalReads="10"`}),
+		rawOp(3, "Table Scan", []string{timed(0, 1) + ` ActualLogicalReads="10"`})))
+	if c := mustNode(t, st, 0); c.SelfCPUMs != nil {
+		t.Fatalf("Concatenation self CPU %s, want nil (scan 2 has no CPU)", show(c.SelfCPUMs))
+	}
+	if st.ShareBasis != shareBasisSumSelfCPUUnknown {
+		t.Errorf("ShareBasis = %q, want %q", st.ShareBasis, shareBasisSumSelfCPUUnknown)
+	}
+	// The I/O shares stay (their sum is measured), and a combined share
+	// would be the I/O share alone: the scans have one.
+	if n := mustNode(t, st, 1); n.IOShare == nil {
+		t.Error("scan 1 IOShare = nil, want a value")
+	}
+	for _, n := range st.Nodes {
+		if n.CPUShare != nil || n.CombinedShare != nil || n.SegmentCPUShare != nil || n.SegmentCombinedShare != nil {
+			t.Errorf("node %d: CPU share %s, combined %s, segment CPU %s, segment combined %s; want all nil",
+				n.ID, show(n.CPUShare), show(n.CombinedShare), show(n.SegmentCPUShare), show(n.SegmentCombinedShare))
+		}
 	}
 }
 

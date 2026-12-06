@@ -10,6 +10,10 @@ import (
 const (
 	shareBasisCPUTime    = "cpuTime"
 	shareBasisSumSelfCPU = "sumSelfCpu"
+	// shareBasisSumSelfCPUUnknown: the basis would be the sum of self CPU,
+	// but an operator with counters has an unknown self CPU, so that sum
+	// is partial: no node gets a CPU or combined share.
+	shareBasisSumSelfCPUUnknown = "sumSelfCpuUnknown"
 )
 
 // costsMatch reports whether two estimated costs are equal up to the rounding
@@ -247,12 +251,19 @@ func segments(n *plan.Node, times, actual bool) (cpuUnknown bool) {
 // exchange has none) has an I/O share of 0; a node without counters has
 // none. A node whose self CPU is unknown (nil) has no CPU share, never a
 // measured 0 %. A zero denominator gives no share at all, never 0 %. The
-// combined share is the mean of the shares the node has.
+// combined share is the mean of the shares the node has. On the sum of self
+// CPU, an operator whose self CPU is unknown makes that sum partial (its CPU
+// can be most of the statement's): no node then gets a CPU or combined
+// share, and the basis says why.
 func computeShares(st *plan.Statement) {
 	var cpuDen, ioDen float64
-	if st.CPUMs != nil && !st.CountersInconsistent {
+	partial := false
+	switch {
+	case st.CPUMs != nil && !st.CountersInconsistent:
 		st.ShareBasis, cpuDen = shareBasisCPUTime, *st.CPUMs
-	} else {
+	case selfCPUUnknownIn(st):
+		st.ShareBasis, partial = shareBasisSumSelfCPUUnknown, true
+	default:
 		st.ShareBasis = shareBasisSumSelfCPU
 		for _, n := range st.Nodes {
 			cpuDen += val(n.SelfCPUMs)
@@ -276,7 +287,7 @@ func computeShares(st *plan.Statement) {
 		}
 		// An unknown self CPU gives no combined share: the I/O share
 		// alone would be ranked next to nodes that average both.
-		if len(shares) > 0 && !selfCPUUnknown(n) {
+		if len(shares) > 0 && !selfCPUUnknown(n) && !partial {
 			var s float64
 			for _, v := range shares {
 				s += v

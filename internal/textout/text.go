@@ -251,7 +251,11 @@ func timing(o *out, st *plan.Statement) {
 	switch {
 	case st.CountersInconsistent:
 		o.line("The counters are inconsistent: operator counters exceed the statement totals.")
-		o.line("CPU not reported by any operator: not shown. CPU shares use the sum of self CPU as their basis.")
+		if st.ShareBasis == "sumSelfCpuUnknown" {
+			o.line("CPU not reported by any operator: not shown. CPU shares: not available.")
+		} else {
+			o.line("CPU not reported by any operator: not shown. CPU shares use the sum of self CPU as their basis.")
+		}
 	case st.UnattributedCPUListed && st.UnattributedCPUMs != nil:
 		o.line("CPU not reported by any operator: %s (measured)", ms(*st.UnattributedCPUMs))
 	}
@@ -269,6 +273,8 @@ func shareBasisNote(st *plan.Statement) string {
 		return "CPU share of the statement CpuTime"
 	case "sumSelfCpu":
 		return "CPU share of the sum of self CPU"
+	case "sumSelfCpuUnknown":
+		return "no CPU or combined share (the statement has no usable CpuTime and an operator's self CPU is not available, so the sum of self CPU is not known)"
 	}
 	return ""
 }
@@ -327,7 +333,7 @@ func topOperators(o *out, st *plan.Statement, top int) {
 	if note := shareBasisNote(st); note != "" {
 		o.line("Shares: %s; I/O share of the sum of logical reads.", note)
 	}
-	if noShareBasis(st) {
+	if noShareBasis(st) && st.ShareBasis != "sumSelfCpuUnknown" {
 		o.line("Shares: not available (no CPU time and no logical reads to divide by).")
 	}
 	if st.UnattributedCPUListed && st.UnattributedCPUMs != nil {
