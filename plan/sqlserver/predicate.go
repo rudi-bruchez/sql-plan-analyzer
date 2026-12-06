@@ -1,6 +1,7 @@
 package sqlserver
 
 import (
+	"bytes"
 	"strings"
 	"unicode"
 )
@@ -13,12 +14,38 @@ import (
 // ([db].[schema].[table]) to its alias, for the references the plan wrote
 // without one. String literals and everything else are kept as written,
 // CONVERT_IMPLICIT included.
+//
+// A raw predicate longer than MaxFormattedPredicate is returned as written,
+// and so is one whose formatted text would be more than four times its
+// length (deep parentheses, each line break indented).
 func FormatPredicate(raw string, aliases map[string]string) string {
-	byKey := map[string]string{}
+	if len(raw) > MaxFormattedPredicate {
+		return raw
+	}
+	return formatPredicate(raw, aliasKeys(aliases))
+}
+
+// aliasKeys turns the aliases map of FormatPredicate into the lookup
+// shortenNames reads, by the case-insensitive key of each table name.
+func aliasKeys(aliases map[string]string) map[string]string {
+	byKey := make(map[string]string, len(aliases))
 	for k, v := range aliases {
 		byKey[nameKey(splitName(k))] = unbracket(v)
 	}
-	return breakLines(shortenNames(raw, byKey))
+	return byKey
+}
+
+// formatPredicate is FormatPredicate with the lookup of aliasKeys already
+// built, so that a statement builds it once for all its predicates.
+func formatPredicate(raw string, byKey map[string]string) string {
+	if len(raw) > MaxFormattedPredicate {
+		return raw
+	}
+	out := breakLines(shortenNames(raw, byKey))
+	if len(out) > 4*len(raw) {
+		return raw
+	}
+	return out
 }
 
 type tokKind int
@@ -166,11 +193,13 @@ func shortenNames(s string, aliases map[string]string) string {
 	return b.String()
 }
 
-// breakLines puts AND and OR on new lines, indented by parenthesis level.
-// The AND of a BETWEEN stays on its line.
+// breakLines puts AND and OR on new lines, indented by parenthesis level up
+// to MaxPredicateIndent levels. The AND of a BETWEEN stays on its line. The
+// spaces before a break are trimmed by truncating the output, never by
+// copying it.
 func breakLines(s string) string {
 	toks := tokenize(s)
-	var b strings.Builder
+	b := make([]byte, 0, len(s)+len(s)/4)
 	depth := 0
 	between := map[int]bool{}
 	for i, t := range toks {
@@ -182,11 +211,12 @@ func breakLines(s string) string {
 			case up == "AND" && between[depth]:
 				between[depth] = false
 			case (up == "AND" || up == "OR") && i > 0:
-				out := strings.TrimRight(b.String(), " \t\r\n")
-				b.Reset()
-				b.WriteString(out)
-				b.WriteString("\n" + strings.Repeat("  ", depth+1))
-				b.WriteString(t.text)
+				b = bytes.TrimRight(b, " \t\r\n")
+				b = append(b, '\n')
+				for range min(depth, MaxPredicateIndent) + 1 {
+					b = append(b, ' ', ' ')
+				}
+				b = append(b, t.text...)
 				continue
 			}
 		}
@@ -201,9 +231,9 @@ func breakLines(s string) string {
 				}
 			}
 		}
-		b.WriteString(t.text)
+		b = append(b, t.text...)
 	}
-	return b.String()
+	return string(b)
 }
 
 // splitName splits a dotted, possibly bracketed, name into its parts.

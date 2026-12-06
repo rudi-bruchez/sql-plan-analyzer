@@ -1,6 +1,7 @@
 package sqlserver
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
@@ -77,5 +78,44 @@ func TestFormatPredicate(t *testing.T) {
 	}
 	if !found {
 		t.Error("issue1 node 10: no residual predicate")
+	}
+}
+
+// TestHarmFormatPredicateLong: a predicate over MaxFormattedPredicate comes
+// back as written, without being tokenized.
+func TestHarmFormatPredicateLong(t *testing.T) {
+	raw := strings.Repeat("[t].[c]=(1) AND ", (1<<20)/16)
+	var got string
+	alloc := allocDuring(func() { got = FormatPredicate(raw, nil) })
+	if got != raw {
+		t.Errorf("formatted text of %d bytes differs from the raw %d bytes", len(got), len(raw))
+	}
+	if alloc >= 4<<20 {
+		t.Errorf("allocated %d bytes, want under 4 MiB", alloc)
+	}
+}
+
+// TestHarmBreakLinesAllocates: breaking 7,500 terms onto lines does not
+// copy what was written at each break (1.0: 301 MiB for 60 KiB).
+func TestHarmBreakLinesAllocates(t *testing.T) {
+	raw := strings.Repeat("a=1 AND ", 7500)
+	var got string
+	alloc := allocDuring(func() { got = breakLines(raw) })
+	if n := strings.Count(got, "\n"); n != 7500 {
+		t.Errorf("%d line breaks, want 7,500", n)
+	}
+	if alloc >= 32<<20 {
+		t.Errorf("allocated %d bytes, want under 32 MiB", alloc)
+	}
+}
+
+// TestHarmBreakLinesIndentCapped: indentation stops at 32 parenthesis
+// levels.
+func TestHarmBreakLinesIndentCapped(t *testing.T) {
+	got := breakLines(strings.Repeat("(", 40) + "a=1 AND b=2" + strings.Repeat(")", 40))
+	for _, line := range strings.Split(got, "\n") {
+		if n := len(line) - len(strings.TrimLeft(line, " ")); n > 66 {
+			t.Errorf("line %q has %d leading spaces, want at most 66", line, n)
+		}
 	}
 }

@@ -1,14 +1,21 @@
 package sqlserver
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testplans"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 )
 
@@ -309,5 +316,299 @@ func TestJoinDiagramEdgesNameInstances(t *testing.T) {
 		for _, st := range readFile(t, f).Statements {
 			checkEdgeEnds(t, filepath.Base(f), st)
 		}
+	}
+}
+
+// scanOf gives a Table Scan RelOp of table with the given NodeId; extra is
+// written inside the TableScan element before its Object, and object holds
+// the Object element's attributes.
+func scanOf(id int, object, extra, outputs string) string {
+	return `<RelOp NodeId="` + strconv.Itoa(id) + `" PhysicalOp="Table Scan" LogicalOp="Table Scan" EstimateRows="1"><OutputList>` + outputs + `</OutputList><TableScan>` + extra + `<Object ` + object + `/></TableScan></RelOp>`
+}
+
+// nestedLoopsOpen opens a Nested Loops RelOp; outer, when not empty, is the
+// column of its OuterReferences.
+func nestedLoopsOpen(id int, outer string) string {
+	s := `<RelOp NodeId="` + strconv.Itoa(id) + `" PhysicalOp="Nested Loops" LogicalOp="Inner Join" EstimateRows="1"><OutputList/><NestedLoops Optimized="0">`
+	if outer != "" {
+		s += `<OuterReferences>` + outer + `</OuterReferences>`
+	}
+	return s
+}
+
+const nestedLoopsClose = `</NestedLoops></RelOp>`
+
+// readWithin reads doc under bound and fails on an error.
+func readWithin(t *testing.T, bound time.Duration, doc []byte) *plan.Plan {
+	t.Helper()
+	t.Logf("plan of %d bytes", len(doc))
+	var p *plan.Plan
+	var err error
+	testplans.WithinTime(t, bound, func() { p, err = readPlan(doc) })
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	return p
+}
+
+// TestHarmJoinSameTable: a balanced tree of Nested Loops over 8,192 scans
+// of [T]. Every reader has the same key and object, so 1.0 compared each
+// with every class; the join budget bounds that work.
+func TestHarmJoinSameTable(t *testing.T) {
+	id := 0
+	var sb strings.Builder
+	var tree func(level int)
+	tree = func(level int) {
+		if level == 0 {
+			sb.WriteString(scanOf(id, `Table="[T]"`, "", ""))
+			id++
+			return
+		}
+		sb.WriteString(nestedLoopsOpen(id, ""))
+		id++
+		tree(level - 1)
+		tree(level - 1)
+		sb.WriteString(nestedLoopsClose)
+	}
+	tree(13)
+	if id != 16383 {
+		t.Fatalf("%d operators, want 16,383", id)
+	}
+	readWithin(t, 3*time.Second, testplans.Showplan(testplans.Stmt(sb.String())))
+}
+
+// TestHarmJoinDistinctObjects: 8,000 scans of [T] under schemas of 2,000
+// characters that differ only in their last six: 1.0 compared each reader
+// with every class of its key by EqualFold, to the last characters.
+func TestHarmJoinDistinctObjects(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString(`<RelOp NodeId="0" PhysicalOp="Concatenation" LogicalOp="Concatenation" EstimateRows="1"><OutputList/><Concat>`)
+	prefix := strings.Repeat("s", 1994)
+	for i := 1; i <= 8000; i++ {
+		sb.WriteString(scanOf(i, `Schema="`+prefix+fmt.Sprintf("%06d", i)+`" Table="[T]"`, "", ""))
+	}
+	sb.WriteString(`</Concat></RelOp>`)
+	p := readWithin(t, 3*time.Second, testplans.Showplan(testplans.Stmt(sb.String())))
+	if n := len(p.Statements[0].Tabs.JoinInstances); n != 8000 {
+		t.Errorf("%d join instances, want 8,000", n)
+	}
+}
+
+// TestHarmJoinKeys: a Hash Match of 20,000 keys over two scans of 20,000
+// columns. 1.0 compared each key with every column of its scan.
+func TestHarmJoinKeys(t *testing.T) {
+	const keys = 20000
+	refs := func(table string) string {
+		var sb strings.Builder
+		for i := 0; i < keys; i++ {
+			sb.WriteString(`<ColumnReference Table="[` + table + `]" Column="c` + strconv.Itoa(i) + `"/>`)
+		}
+		return sb.String()
+	}
+	a, b := refs("A"), refs("B")
+	body := `<RelOp NodeId="0" PhysicalOp="Hash Match" LogicalOp="Inner Join" EstimateRows="1"><OutputList/><Hash><HashKeysBuild>` + a +
+		`</HashKeysBuild><HashKeysProbe>` + b + `</HashKeysProbe>` +
+		scanOf(1, `Table="[A]"`, "", a) + scanOf(2, `Table="[B]"`, "", b) + `</Hash></RelOp>`
+	readWithin(t, 3*time.Second, testplans.Showplan(testplans.Stmt(body)))
+}
+
+// TestHarmJoinNestedLoopsChain: 100 Nested Loops in a right-deep chain,
+// each with an outer reference, over 19,000 Index Seeks of 80 range
+// columns each: 1.0 walked every seek's range expressions for every join.
+func TestHarmJoinNestedLoopsChain(t *testing.T) {
+	var cols strings.Builder
+	for j := 0; j < 80; j++ {
+		cols.WriteString(`<ColumnReference Column="c` + strconv.Itoa(j) + `"/>`)
+	}
+	seekBody := `" PhysicalOp="Index Seek" LogicalOp="Index Seek" EstimateRows="1"><OutputList/><IndexScan><Object Table="[B]" Index="[i]"/><SeekPredicates><SeekPredicateNew><SeekKeys><Prefix ScanType="EQ"><RangeColumns><ColumnReference Table="[B]" Column="k"/></RangeColumns><RangeExpressions><ScalarOperator ScalarString="x">` +
+		cols.String() + `</ScalarOperator></RangeExpressions></Prefix></SeekKeys></SeekPredicateNew></SeekPredicates></IndexScan></RelOp>`
+	var sb strings.Builder
+	id := 0
+	const chain = 100
+	for i := 0; i < chain; i++ {
+		sb.WriteString(nestedLoopsOpen(id, `<ColumnReference Table="[A]" Column="k"/>`))
+		sb.WriteString(scanOf(id+1, `Table="[A]"`, "", ""))
+		id += 2
+	}
+	sb.WriteString(`<RelOp NodeId="` + strconv.Itoa(id) + `" PhysicalOp="Concatenation" LogicalOp="Concatenation" EstimateRows="1"><OutputList/><Concat>`)
+	id++
+	for i := 0; i < 19000; i++ {
+		sb.WriteString(`<RelOp NodeId="` + strconv.Itoa(id) + seekBody)
+		id++
+	}
+	sb.WriteString(`</Concat></RelOp>`)
+	sb.WriteString(strings.Repeat(nestedLoopsClose, chain))
+	readWithin(t, 10*time.Second, testplans.Showplan(testplans.Stmt(sb.String())))
+}
+
+// TestHarmJoinWidePredicate: 480 Nested Loops, each with an outer
+// reference, over one Index Seek whose range expression holds 900,000
+// constants, which 1.0 walked once per join.
+func TestHarmJoinWidePredicate(t *testing.T) {
+	var sb strings.Builder
+	id := 0
+	const chain = 480
+	for i := 0; i < chain; i++ {
+		sb.WriteString(nestedLoopsOpen(id, `<ColumnReference Table="[A]" Column="k"/>`))
+		sb.WriteString(scanOf(id+1, `Table="[A]"`, "", ""))
+		id += 2
+	}
+	sb.WriteString(`<RelOp NodeId="` + strconv.Itoa(id) + `" PhysicalOp="Index Seek" LogicalOp="Index Seek" EstimateRows="1"><OutputList/><IndexScan><Object Table="[B]" Index="[i]"/><SeekPredicates><SeekPredicateNew><SeekKeys><Prefix ScanType="EQ"><RangeColumns><ColumnReference Table="[B]" Column="k"/></RangeColumns><RangeExpressions><ScalarOperator ScalarString="x">`)
+	sb.WriteString(strings.Repeat(`<Const ConstValue="1"/>`, 900000))
+	sb.WriteString(`</ScalarOperator></RangeExpressions></Prefix></SeekKeys></SeekPredicateNew></SeekPredicates></IndexScan></RelOp>`)
+	sb.WriteString(strings.Repeat(nestedLoopsClose, chain))
+	readWithin(t, 5*time.Second, testplans.Showplan(testplans.Stmt(sb.String())))
+}
+
+// TestHarmJoinUnchanged: on every corpus plan, the Joins tab is the one the
+// 1.0 functions, kept in oldtabs_test.go, compute.
+func TestHarmJoinUnchanged(t *testing.T) {
+	edges, stmts, maxWork, maxEdges := 0, 0, 0, 0
+	for _, f := range testcorpus.Files(t) {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := Read(bytes.NewReader(raw), f)
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		b := buildOnly(t, raw)
+		for i, st := range b.p.Statements {
+			want := plan.Tabs{}
+			if qp := b.qps[st]; qp != nil && len(st.Nodes) > 0 {
+				if oc := oldNewTabCtx(st, qp); oc != nil {
+					oc.expressions()
+					oc.joins()
+					want = *oc.tabs
+				}
+			}
+			got := p.Statements[i].Tabs
+			if !sameJoins(got.Joins, want.Joins) || !sameInstances(got.JoinInstances, want.JoinInstances) {
+				t.Errorf("%s: statement %d: joins %v instances %v, 1.0 gives %v and %v", f, i, got.Joins, got.JoinInstances, want.Joins, want.JoinInstances)
+			}
+			edges += len(want.Joins)
+			stmts++
+			// The work the budgeted pass spends, measured again on a
+			// fresh model: a corpus statement stays under a tenth of
+			// each budget.
+			if qp := b.qps[st]; qp != nil && len(st.Nodes) > 0 {
+				st.Tabs = plan.NewTabs()
+				if tc := newTabCtx(st, qp); tc != nil {
+					if err := tc.expressions(); err != nil {
+						t.Fatal(err)
+					}
+					tc.joins()
+					maxWork = max(maxWork, tc.work)
+					maxEdges = max(maxEdges, len(st.Tabs.Joins))
+				}
+			}
+		}
+	}
+	t.Logf("%d statements, %d edges compared; largest join work %d, largest edge count %d per statement", stmts, edges, maxWork, maxEdges)
+	if maxWork >= MaxJoinWork/10 || maxEdges >= MaxJoinEdges/10 {
+		t.Errorf("corpus work %d or edges %d reach a tenth of MaxJoinWork %d or MaxJoinEdges %d", maxWork, maxEdges, MaxJoinWork, MaxJoinEdges)
+	}
+}
+
+func sameJoins(a, b []plan.JoinEdge) bool {
+	return len(a) == len(b) && (len(a) == 0 || reflect.DeepEqual(a, b))
+}
+
+func sameInstances(a, b []plan.JoinInstance) bool {
+	return len(a) == len(b) && (len(a) == 0 || reflect.DeepEqual(a, b))
+}
+
+// TestHarmQueryColumnsOwn: the nested-seek plan reduced to one chain of
+// 300, its leaf reading 500 columns of 1,000 bytes: the Query Columns tab
+// lists them once, for the leaf, not again for each operator around it
+// (1.0: 150,000 entries).
+func TestHarmQueryColumnsOwn(t *testing.T) {
+	var cols strings.Builder
+	for j := 0; j < 500; j++ {
+		name := strconv.Itoa(j)
+		name += strings.Repeat("x", 1000-len(name))
+		cols.WriteString(`<ColumnReference Table="[t]" Column="` + name + `"/>`)
+	}
+	leaf := testplans.SeekKey(cols.String(), strings.Repeat("[t].[c]=1,", 1024))
+	p := readWithin(t, time.Minute, testplans.NestedSeekPlan(1, 300, leaf))
+	st := p.Statements[0]
+	leafID := st.Nodes[len(st.Nodes)-1].ID
+	qc := st.Tabs.QueryColumns
+	if len(qc) != 500 {
+		t.Errorf("%d query columns, want 500", len(qc))
+	}
+	for _, c := range qc {
+		if c.NodeID != leafID {
+			t.Errorf("query column %.10s... of node %d, want only the leaf %d", c.Column, c.NodeID, leafID)
+			break
+		}
+	}
+}
+
+// expressionStmt gives a Compute Scalar over a Constant Scan whose
+// DefinedValues hold copies definitions of def as (1), then one definition
+// of each name as [def]+(1).
+func expressionStmt(copies int, def string, names []string) []byte {
+	var sb strings.Builder
+	sb.WriteString(`<RelOp NodeId="0" PhysicalOp="Compute Scalar" LogicalOp="Compute Scalar" EstimateRows="1"><OutputList/><ComputeScalar><DefinedValues>`)
+	for i := 0; i < copies; i++ {
+		sb.WriteString(`<DefinedValue><ColumnReference Column="` + def + `"/><ScalarOperator ScalarString="(1)"><Const ConstValue="(1)"/></ScalarOperator></DefinedValue>`)
+	}
+	for _, n := range names {
+		sb.WriteString(`<DefinedValue><ColumnReference Column="` + n + `"/><ScalarOperator ScalarString="[` + def + `]+(1)"><Identifier><ColumnReference Column="` + def + `"/></Identifier></ScalarOperator></DefinedValue>`)
+	}
+	sb.WriteString(`</DefinedValues>` + testplans.ConstantScan(1) + `</ComputeScalar></RelOp>`)
+	return testplans.Showplan(testplans.Stmt(sb.String()))
+}
+
+// TestHarmExpressionReferencesCap: the References and ReferencedBy lists of
+// a statement are bounded in entries and in JSON bytes.
+func TestHarmExpressionReferencesCap(t *testing.T) {
+	refused := func(what string, doc []byte) {
+		t.Helper()
+		_, err := readPlan(doc)
+		if !errors.Is(err, ErrLimit) || !strings.Contains(err.Error(), "expression references") {
+			t.Errorf("%s (%d bytes): err = %v, want ErrLimit naming expression references", what, len(doc), err)
+		}
+	}
+	long := make([]string, 300)
+	for i := range long {
+		long[i] = strconv.Itoa(i)
+		long[i] += strings.Repeat("x", 990-len(long[i]))
+	}
+	refused("300 x 300 names of 990 bytes", expressionStmt(300, "Expr0", long))
+	short := make([]string, 2000)
+	for i := range short {
+		short[i] = "b" + strconv.Itoa(i)
+	}
+	refused("2,000 x 2,000 short names", expressionStmt(2000, "a", short))
+	p, err := readPlan(testplans.ExpressionPlan(1500))
+	if err != nil {
+		t.Fatalf("expression plan of 1,500: %v", err)
+	}
+	n := 0
+	for _, e := range p.Statements[0].Tabs.Expressions {
+		n += len(e.References) + len(e.ReferencedBy)
+	}
+	if n != 1500*1500+1500 {
+		t.Errorf("expression plan of 1,500: %d entries, want %d", n, 1500*1500+1500)
+	}
+}
+
+// TestHarmFormatPredicatesManyObjects: 16,000 scans of distinct tables,
+// each with a short predicate. 1.0 rebuilt the alias lookup of the whole
+// statement for each predicate.
+func TestHarmFormatPredicatesManyObjects(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString(`<RelOp NodeId="0" PhysicalOp="Concatenation" LogicalOp="Concatenation" EstimateRows="1"><OutputList/><Concat>`)
+	for i := 1; i <= 16000; i++ {
+		tn := "[T" + strconv.Itoa(i) + "]"
+		sb.WriteString(scanOf(i, `Table="`+tn+`"`, `<Predicate><ScalarOperator ScalarString="`+tn+`.[c]=(1)"/></Predicate>`, ""))
+	}
+	sb.WriteString(`</Concat></RelOp>`)
+	p := readWithin(t, 3*time.Second, testplans.Showplan(testplans.Stmt(sb.String())))
+	if got := p.Statements[0].Nodes[16000].Predicates[0].Formatted; got != "T16000.c=(1)" {
+		t.Errorf("last predicate formatted %q, want T16000.c=(1)", got)
 	}
 }

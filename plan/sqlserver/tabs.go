@@ -1,9 +1,11 @@
 package sqlserver
 
 import (
+	"encoding/json"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 )
@@ -11,27 +13,32 @@ import (
 // computeTabs fills the formatted predicates and the tabs of spec 9.7 that
 // come from the operator tree: Query Columns, Join Diagram, Expressions and
 // Table I/O. Parameters and Missing indexes are statement values, read with
-// the QueryPlan element. qp is nil for a statement without a query plan.
-func computeTabs(st *plan.Statement, qp *elem) {
+// the QueryPlan element. qp is nil for a statement without a query plan. It
+// returns the refusal of a statement past the expression reference bounds.
+func computeTabs(st *plan.Statement, qp *elem) error {
 	st.Tabs = plan.NewTabs()
 	formatPredicates(st)
 	if qp == nil || len(st.Nodes) == 0 {
-		return
+		return nil
 	}
 	// Table I/O needs only the nodes: computed even when the RelOp
 	// elements cannot be paired with them.
 	tableIO(st)
 	tc := newTabCtx(st, qp)
 	if tc == nil {
-		return
+		return nil
 	}
-	tc.expressions()
+	if err := tc.expressions(); err != nil {
+		return err
+	}
 	tc.queryColumns()
 	tc.joins()
+	return nil
 }
 
 // formatPredicates fills Predicate.Formatted. A table gets an alias in the
-// map only when every node that reads it uses that same alias.
+// map only when every node that reads it uses that same alias. The lookup
+// FormatPredicate reads is built once for the statement.
 func formatPredicates(st *plan.Statement) {
 	aliases := map[string]string{}
 	ambiguous := map[string]bool{}
@@ -50,9 +57,10 @@ func formatPredicates(st *plan.Statement) {
 	for obj := range ambiguous {
 		delete(aliases, obj)
 	}
+	byKey := aliasKeys(aliases)
 	for _, n := range st.Nodes {
 		for i := range n.Predicates {
-			n.Predicates[i].Formatted = FormatPredicate(n.Predicates[i].Raw, aliases)
+			n.Predicates[i].Formatted = formatPredicate(n.Predicates[i].Raw, byKey)
 		}
 	}
 }
@@ -70,6 +78,23 @@ func (c colRef) key() string {
 }
 
 func lowerName(s string) string { return strings.ToLower(strings.Trim(s, "[]")) }
+
+// foldKey returns s with each rune replaced by the smallest rune of its
+// case-folding orbit, so that two strings have the same key exactly when
+// strings.EqualFold reports them equal: a map lookup replaces comparing a
+// name with every other.
+func foldKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		low := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			low = min(low, f)
+		}
+		b.WriteRune(low)
+	}
+	return b.String()
+}
 
 // exprDef is where a computed value is defined.
 type exprDef struct {
@@ -91,12 +116,37 @@ type tabCtx struct {
 	// memo caches exprColumn by name; an entry being computed is
 	// present with ok false, which also stops a cycle.
 	memo map[string]memoCol
+	// idx is each node's position in st.Nodes (pre-order), end the position
+	// after its subtree, and depth its distance from the root: a subtree is
+	// st.Nodes[idx[n]:end[idx[n]]].
+	idx   map[*plan.Node]int
+	end   []int
+	depth []int
+	// byTable and byAlias index the nodes reading a table (lookups
+	// excepted), in pre-order, by lowered table and by lowered alias.
+	byTable, byAlias map[string][]*plan.Node
+	// cols holds, per node, the folded unbracketed names of the columns it
+	// outputs or defines, built when produces first asks.
+	cols map[*plan.Node]map[string]bool
+	// work counts the units of join work spent on the statement, against
+	// MaxJoinWork.
+	work int
 }
 
 type memoCol struct {
 	m  mapped
 	ok bool
 }
+
+// spend charges units of join work; it reports false once the statement's
+// work passes MaxJoinWork, after which the join tab adds nothing more.
+func (tc *tabCtx) spend(units int) bool {
+	tc.work += units
+	return tc.work <= MaxJoinWork
+}
+
+// exhausted reports whether the statement's join work passed MaxJoinWork.
+func (tc *tabCtx) exhausted() bool { return tc.work > MaxJoinWork }
 
 // operatorElem returns the operator element of a RelOp, as relOp reads it.
 func operatorElem(el *elem) *elem {
@@ -111,7 +161,8 @@ func operatorElem(el *elem) *elem {
 // newTabCtx pairs the RelOp elements of qp with the statement's nodes,
 // both in pre-order. It returns nil when they do not match.
 func newTabCtx(st *plan.Statement, qp *elem) *tabCtx {
-	tc := &tabCtx{st: st, rel: map[*plan.Node]*elem{}, op: map[*plan.Node]*elem{}, obj: map[*plan.Node]*elem{}, defs: map[string]*exprDef{}, seen: map[plan.JoinEdge]bool{}, names: map[*plan.Node]string{}, memo: map[string]memoCol{}}
+	tc := &tabCtx{st: st, rel: map[*plan.Node]*elem{}, op: map[*plan.Node]*elem{}, obj: map[*plan.Node]*elem{}, defs: map[string]*exprDef{}, seen: map[plan.JoinEdge]bool{}, names: map[*plan.Node]string{}, memo: map[string]memoCol{},
+		idx: map[*plan.Node]int{}, byTable: map[string][]*plan.Node{}, byAlias: map[string][]*plan.Node{}, cols: map[*plan.Node]map[string]bool{}}
 	var els []*elem
 	var walk func(*elem)
 	walk = func(e *elem) {
@@ -138,6 +189,27 @@ func newTabCtx(st *plan.Statement, qp *elem) *tabCtx {
 			if o := op.child("Object"); o != nil {
 				tc.obj[n] = o
 			}
+		}
+		tc.idx[n] = i
+	}
+	tc.end = make([]int, len(st.Nodes))
+	tc.depth = make([]int, len(st.Nodes))
+	for i, n := range st.Nodes {
+		if n.Parent != nil {
+			tc.depth[i] = tc.depth[tc.idx[n.Parent]] + 1
+		}
+		if tc.reads(n) && !n.Lookup {
+			o := tc.obj[n]
+			t, a := lowerName(o.str("Table")), lowerName(o.str("Alias"))
+			tc.byTable[t] = append(tc.byTable[t], n)
+			tc.byAlias[a] = append(tc.byAlias[a], n)
+		}
+	}
+	for i := len(st.Nodes) - 1; i >= 0; i-- {
+		n := st.Nodes[i]
+		tc.end[i] = i + 1
+		if k := len(n.Children); k > 0 {
+			tc.end[i] = tc.end[tc.idx[n.Children[k-1]]]
 		}
 	}
 	tc.nameInstances()
@@ -169,28 +241,48 @@ var joinOps = map[string]bool{"Hash": true, "Merge": true, "NestedLoops": true, 
 // separated reports whether a join sets a and b against each other: their
 // lowest common ancestor is a join and they sit under different children
 // of it. The second and third children of an adaptive join are the two
-// alternative inner sides, so they do not separate.
+// alternative inner sides, so they do not separate. The two ancestor chains
+// are walked up together from the same depth, a unit of join work per
+// step; past MaxJoinWork the answer is true, so that a reader starts a
+// class of its own.
 func (tc *tabCtx) separated(a, b *plan.Node) bool {
-	under := map[*plan.Node]*plan.Node{} // ancestor of a -> its child toward a
-	for prev, x := a, a.Parent; x != nil; prev, x = x, x.Parent {
-		under[x] = prev
+	x, y := a, b
+	dx, dy := tc.depth[tc.idx[x]], tc.depth[tc.idx[y]]
+	for ; dx > dy; dx-- {
+		if !tc.spend(1) {
+			return true
+		}
+		x = x.Parent
 	}
-	for prev, x := b, b.Parent; x != nil; prev, x = x, x.Parent {
-		ca, ok := under[x]
-		if !ok {
-			continue
+	for ; dy > dx; dy-- {
+		if !tc.spend(1) {
+			return true
 		}
-		op := tc.op[x]
-		if op == nil || !joinOps[op.name] {
-			return false
-		}
-		ia, ib := childIndex(x, ca), childIndex(x, prev)
-		if op.name == "AdaptiveJoin" && ia >= 1 && ib >= 1 {
-			return false
-		}
-		return ia != ib
+		y = y.Parent
 	}
-	return false
+	if x == y {
+		// One is the other's ancestor: no join sets them apart.
+		return false
+	}
+	for x.Parent != y.Parent {
+		if !tc.spend(1) {
+			return true
+		}
+		x, y = x.Parent, y.Parent
+	}
+	lca := x.Parent
+	if lca == nil {
+		return false
+	}
+	op := tc.op[lca]
+	if op == nil || !joinOps[op.name] {
+		return false
+	}
+	ia, ib := childIndex(lca, x), childIndex(lca, y)
+	if op.name == "AdaptiveJoin" && ia >= 1 && ib >= 1 {
+		return false
+	}
+	return ia != ib
 }
 
 // nameInstances names the table instances. Two nodes read the same
@@ -200,12 +292,15 @@ func (tc *tabCtx) separated(a, b *plan.Node) bool {
 // other instance has that alias in the statement; otherwise, and without
 // alias, by alias or table, "#", and the id of its first node. An alias
 // reused in a CTE or view body read twice, or by two tables, thus gives
-// distinct instances.
+// distinct instances. Readers are grouped by key and object, so that a
+// reader is compared only with the classes of its own object, a unit of
+// join work per class; past MaxJoinWork a reader starts its own class.
 func (tc *tabCtx) nameInstances() {
 	type class struct {
 		nodes []*plan.Node
 	}
-	groups := map[string][]*class{}
+	groups := map[string][]*class{} // key to its classes, all objects
+	byObject := map[string][]*class{}
 	var order []string
 	for _, n := range tc.st.Nodes {
 		if !tc.reads(n) || n.Lookup {
@@ -219,10 +314,13 @@ func (tc *tabCtx) nameInstances() {
 		if _, ok := groups[key]; !ok {
 			order = append(order, key)
 		}
+		objKey := key + "\x00" + foldKey(n.Object)
 		var into *class
-		for _, c := range groups[key] {
-			first := c.nodes[0]
-			if strings.EqualFold(n.Object, first.Object) && !tc.separated(first, n) {
+		for _, c := range byObject[objKey] {
+			if !tc.spend(1) {
+				break
+			}
+			if !tc.separated(c.nodes[0], n) {
 				into = c
 				break
 			}
@@ -230,6 +328,7 @@ func (tc *tabCtx) nameInstances() {
 		if into == nil {
 			into = &class{}
 			groups[key] = append(groups[key], into)
+			byObject[objKey] = append(byObject[objKey], into)
 		}
 		into.nodes = append(into.nodes, n)
 	}
@@ -264,45 +363,63 @@ func (tc *tabCtx) matches(c colRef, n *plan.Node) bool {
 	return c.db == "" || o.str("Database") == "" || lowerName(c.db) == lowerName(o.str("Database"))
 }
 
-// produces reports whether n outputs or defines column c.
+// produces reports whether n outputs or defines column c. The names n
+// outputs or defines are folded into a set once, a unit of join work each,
+// and each lookup is a unit.
 func (tc *tabCtx) produces(n *plan.Node, c colRef) bool {
-	var refs []*elem
-	refs = append(refs, tc.rel[n].child("OutputList").all("ColumnReference")...)
-	for _, dv := range tc.op[n].child("DefinedValues").all("DefinedValue") {
-		refs = append(refs, dv.all("ColumnReference")...)
-	}
-	for _, r := range refs {
-		if strings.EqualFold(unbracket(r.str("Column")), unbracket(c.column)) {
-			return true
+	set, ok := tc.cols[n]
+	if !ok {
+		var refs []*elem
+		refs = append(refs, tc.rel[n].child("OutputList").all("ColumnReference")...)
+		for _, dv := range tc.op[n].child("DefinedValues").all("DefinedValue") {
+			refs = append(refs, dv.all("ColumnReference")...)
 		}
+		if !tc.spend(len(refs)) {
+			return false
+		}
+		set = make(map[string]bool, len(refs))
+		for _, r := range refs {
+			set[foldKey(unbracket(r.str("Column")))] = true
+		}
+		tc.cols[n] = set
 	}
-	return false
-}
-
-func subtree(n *plan.Node) []*plan.Node {
-	out := []*plan.Node{n}
-	for _, c := range n.Children {
-		out = append(out, subtree(c)...)
-	}
-	return out
+	return tc.spend(1) && set[foldKey(unbracket(c.column))]
 }
 
 // instanceOf finds the table instance a column reference comes from: its
 // alias when it has one, otherwise the node reading its table that outputs
 // it, searched in scope first, then in the whole statement. Lookups are not
-// instances of their own: they read the rows their seek found.
+// instances of their own: they read the rows their seek found. Candidates
+// come from the statement's index of readers by table, a unit of join work
+// each; past MaxJoinWork the reference resolves to no instance.
 func (tc *tabCtx) instanceOf(c colRef, scope *plan.Node) (string, bool) {
 	if c.table == "" {
 		return "", false
 	}
-	for _, area := range [][]*plan.Node{subtree(scope), tc.st.Nodes} {
+	cands := tc.byTable[lowerName(c.table)]
+	lo := tc.idx[scope]
+	hi := tc.end[lo]
+	from := sort.Search(len(cands), func(i int) bool { return tc.idx[cands[i]] >= lo })
+	for _, area := range []struct {
+		list []*plan.Node
+		hi   int
+	}{{cands[from:], hi}, {cands, len(tc.st.Nodes)}} {
 		var first *plan.Node
-		for _, n := range area {
-			if !tc.reads(n) || n.Lookup || !tc.matches(c, n) {
+		for _, n := range area.list {
+			if tc.idx[n] >= area.hi {
+				break
+			}
+			if !tc.spend(1) {
+				return "", false
+			}
+			if !tc.matches(c, n) {
 				continue
 			}
 			if tc.produces(n, c) {
 				return tc.instanceName(n), true
+			}
+			if tc.exhausted() {
+				return "", false
 			}
 			if first == nil {
 				first = n
@@ -317,10 +434,9 @@ func (tc *tabCtx) instanceOf(c colRef, scope *plan.Node) (string, bool) {
 	// than pointing at a name no instance has).
 	if c.alias != "" {
 		name := ""
-		for _, n := range tc.st.Nodes {
-			o := tc.obj[n]
-			if o == nil || !tc.reads(n) || n.Lookup || lowerName(o.str("Alias")) != lowerName(c.alias) {
-				continue
+		for _, n := range tc.byAlias[lowerName(c.alias)] {
+			if !tc.spend(1) {
+				return "", false
 			}
 			if name != "" && tc.instanceName(n) != name {
 				return "", false
@@ -351,6 +467,51 @@ func descendants(e *elem, name string) []*elem {
 	return out
 }
 
+// ownDescendants is descendants without entering a RelOp: what an operator
+// nested in e reads or seeks belongs to that operator.
+func ownDescendants(e *elem, name string) []*elem {
+	var out []*elem
+	var walk func(*elem)
+	walk = func(x *elem) {
+		for _, k := range x.kids {
+			if k.name == "RelOp" {
+				continue
+			}
+			if k.name == name {
+				out = append(out, k)
+			}
+			walk(k)
+		}
+	}
+	if e != nil {
+		walk(e)
+	}
+	return out
+}
+
+// budgetedDescendants is descendants charged a unit of join work per
+// element visited; past MaxJoinWork it returns what it found so far, which
+// the caller discards.
+func (tc *tabCtx) budgetedDescendants(e *elem, name string) []*elem {
+	var out []*elem
+	var walk func(*elem)
+	walk = func(x *elem) {
+		for _, k := range x.kids {
+			if !tc.spend(1) {
+				return
+			}
+			if k.name == name {
+				out = append(out, k)
+			}
+			walk(k)
+		}
+	}
+	if e != nil {
+		walk(e)
+	}
+	return out
+}
+
 // mapped is the one table column a scalar expression stands for, with the
 // node from which to look for its instance.
 type mapped struct {
@@ -363,11 +524,11 @@ type mapped struct {
 // need be (a1.time+(1), CONVERT_IMPLICIT(int,[x],0)), and no aggregate.
 // Parameters (@p1) count as constants.
 func (tc *tabCtx) scalarColumn(so *elem, scope *plan.Node, depth int) (mapped, bool) {
-	if so == nil || depth > 16 || len(descendants(so, "Aggregate")) > 0 {
+	if so == nil || depth > 16 || len(tc.budgetedDescendants(so, "Aggregate")) > 0 {
 		return mapped{}, false
 	}
 	var found []mapped
-	for _, r := range descendants(so, "ColumnReference") {
+	for _, r := range tc.budgetedDescendants(so, "ColumnReference") {
 		c := readCol(r)
 		switch {
 		case c.table != "":
@@ -381,7 +542,7 @@ func (tc *tabCtx) scalarColumn(so *elem, scope *plan.Node, depth int) (mapped, b
 			found = append(found, m)
 		}
 	}
-	if len(found) == 0 {
+	if len(found) == 0 || tc.exhausted() {
 		return mapped{}, false
 	}
 	for _, m := range found[1:] {
@@ -410,8 +571,11 @@ func (tc *tabCtx) exprColumn(name string, depth int) (mapped, bool) {
 // endpoint resolves one join key: a table column gives its instance and
 // name; a computed value that maps to a column gives that column; any other
 // computed value is shown as itself, its name as instance and its text as
-// column.
+// column. Past MaxJoinWork a key resolves to nothing.
 func (tc *tabCtx) endpoint(ref *elem, scope *plan.Node) (string, string, bool) {
+	if tc.exhausted() {
+		return "", "", false
+	}
 	c := readCol(ref)
 	if c.table != "" {
 		inst, ok := tc.instanceOf(c, scope)
@@ -428,6 +592,9 @@ func (tc *tabCtx) endpoint(ref *elem, scope *plan.Node) (string, string, bool) {
 		if inst, ok := tc.instanceOf(m.col, sc); ok {
 			return inst, unbracket(m.col.column), true
 		}
+	}
+	if tc.exhausted() {
+		return "", "", false
 	}
 	text := c.column
 	if d := tc.defs[c.column]; d != nil && d.so != nil {
@@ -450,8 +617,10 @@ func (tc *tabCtx) scalarEndpoint(so *elem, scope *plan.Node) (string, string, bo
 	return inst, unbracket(m.col.column), ok
 }
 
+// addEdge adds a join edge once; past MaxJoinEdges in the statement it adds
+// nothing.
 func (tc *tabCtx) addEdge(n *plan.Node, li, lc, ri, rc string) {
-	if li == "" || ri == "" || li == ri {
+	if li == "" || ri == "" || li == ri || len(tc.st.Tabs.Joins) >= MaxJoinEdges {
 		return
 	}
 	e := plan.JoinEdge{LeftInstance: li, RightInstance: ri, LeftColumn: lc, RightColumn: rc, JoinKind: n.LogicalOp, NodeID: n.ID}
@@ -511,36 +680,70 @@ func (tc *tabCtx) keyPairs(n *plan.Node, a *elem, as *plan.Node, b *elem, bs *pl
 	}
 }
 
-// refersTo reports whether a scalar expression reads a column of keys.
-func refersTo(so *elem, keys map[string]bool) bool {
-	for _, r := range descendants(so, "ColumnReference") {
-		if keys[readCol(r).key()] {
-			return true
+// refersTo reports whether a scalar expression reads a column of keys, a
+// unit of join work per element visited.
+func (tc *tabCtx) refersTo(so *elem, keys map[string]bool) bool {
+	found := false
+	var walk func(*elem)
+	walk = func(x *elem) {
+		for _, k := range x.kids {
+			if found || !tc.spend(1) {
+				return
+			}
+			if k.name == "ColumnReference" && keys[readCol(k).key()] {
+				found = true
+				return
+			}
+			walk(k)
 		}
 	}
-	return false
+	if so != nil {
+		walk(so)
+	}
+	return found
 }
 
 // nestedLoops reads the join columns of a nested loops join: its outer
 // references against the seek predicates and predicates of the inner side,
 // and the comparisons of its own predicate. Lookups are skipped: they join a
-// row to itself.
+// row to itself. Each node of the inner side visited and each element read
+// is a unit of join work; a join during which the work passes MaxJoinWork
+// gets no edges.
 func (tc *tabCtx) nestedLoops(n *plan.Node, op *elem, outer, inner *plan.Node) {
+	if tc.exhausted() {
+		return
+	}
+	mark := len(tc.st.Tabs.Joins)
+	defer func() {
+		if tc.exhausted() {
+			for _, e := range tc.st.Tabs.Joins[mark:] {
+				delete(tc.seen, e)
+			}
+			tc.st.Tabs.Joins = tc.st.Tabs.Joins[:mark]
+		}
+	}()
 	keys := map[string]bool{}
 	for _, r := range op.child("OuterReferences").all("ColumnReference") {
+		if !tc.spend(1) {
+			return
+		}
 		keys[readCol(r).key()] = true
 	}
 	if len(keys) > 0 {
-		for _, m := range subtree(inner) {
+		at := tc.idx[inner]
+		for _, m := range tc.st.Nodes[at:tc.end[at]] {
+			if !tc.spend(1) {
+				return
+			}
 			mop := tc.op[m]
 			if mop == nil || m.Lookup {
 				continue
 			}
-			for _, rng := range seekRanges(mop) {
+			for _, rng := range tc.seekRanges(mop) {
 				cols := rng.child("RangeColumns").all("ColumnReference")
 				exprs := rng.child("RangeExpressions").all("ScalarOperator")
 				for i := 0; i < len(cols) && i < len(exprs); i++ {
-					if !refersTo(exprs[i], keys) {
+					if !tc.refersTo(exprs[i], keys) {
 						continue
 					}
 					li, lc, ok1 := tc.scalarEndpoint(exprs[i], outer)
@@ -550,12 +753,12 @@ func (tc *tabCtx) nestedLoops(n *plan.Node, op *elem, outer, inner *plan.Node) {
 					}
 				}
 			}
-			for _, cmp := range compares(mop.child("Predicate")) {
+			for _, cmp := range tc.compares(mop.child("Predicate")) {
 				a, b := cmp[0], cmp[1]
-				if refersTo(b, keys) && !refersTo(a, keys) {
+				if tc.refersTo(b, keys) && !tc.refersTo(a, keys) {
 					a, b = b, a
 				}
-				if !refersTo(a, keys) || refersTo(b, keys) {
+				if !tc.refersTo(a, keys) || tc.refersTo(b, keys) {
 					continue
 				}
 				li, lc, ok1 := tc.scalarEndpoint(a, outer)
@@ -564,6 +767,9 @@ func (tc *tabCtx) nestedLoops(n *plan.Node, op *elem, outer, inner *plan.Node) {
 					tc.addEdge(n, li, lc, ri, rc)
 				}
 			}
+			if tc.exhausted() {
+				return
+			}
 		}
 	}
 	// The join's own predicate: each operand is looked for on one side,
@@ -571,7 +777,7 @@ func (tc *tabCtx) nestedLoops(n *plan.Node, op *elem, outer, inner *plan.Node) {
 	// the other way round. Searching both in the join's whole subtree
 	// would give one reader for both operands when the two sides read the
 	// same table under the same alias.
-	for _, cmp := range compares(op.child("Predicate")) {
+	for _, cmp := range tc.compares(op.child("Predicate")) {
 		for _, pair := range [][2]*elem{{cmp[0], cmp[1]}, {cmp[1], cmp[0]}} {
 			li, lc, ok1 := tc.scalarEndpoint(pair[0], outer)
 			ri, rc, ok2 := tc.scalarEndpoint(pair[1], inner)
@@ -586,22 +792,29 @@ func (tc *tabCtx) nestedLoops(n *plan.Node, op *elem, outer, inner *plan.Node) {
 // seekRanges returns the seek ranges of an operator: the elements holding a
 // RangeColumns child (Prefix, StartRange, EndRange), under SeekPredicates
 // (index seeks) or directly under SeekPredicateNew (index spools).
-func seekRanges(op *elem) []*elem {
+func (tc *tabCtx) seekRanges(op *elem) []*elem {
 	var out []*elem
 	for _, k := range op.kids {
+		if !tc.spend(1) {
+			return out
+		}
 		if k.name == "SeekPredicates" || k.name == "SeekPredicateNew" || k.name == "SeekPredicate" {
-			out = append(out, rangesOf(k)...)
+			out = append(out, tc.rangesOf(k)...)
 		}
 	}
 	return out
 }
 
-// rangesOf returns the elements under sp that hold a RangeColumns child.
-func rangesOf(sp *elem) []*elem {
+// rangesOf returns the elements under sp that hold a RangeColumns child, a
+// unit of join work per element visited.
+func (tc *tabCtx) rangesOf(sp *elem) []*elem {
 	var out []*elem
 	var walk func(*elem)
 	walk = func(e *elem) {
 		for _, k := range e.kids {
+			if !tc.spend(1) {
+				return
+			}
 			if k.child("RangeColumns") != nil {
 				out = append(out, k)
 			} else {
@@ -616,12 +829,15 @@ func rangesOf(sp *elem) []*elem {
 }
 
 // compares returns the two operands of every comparison in a predicate,
-// not looking inside a comparison.
-func compares(pred *elem) [][2]*elem {
+// not looking inside a comparison, a unit of join work per element visited.
+func (tc *tabCtx) compares(pred *elem) [][2]*elem {
 	var out [][2]*elem
 	var walk func(*elem)
 	walk = func(e *elem) {
 		for _, k := range e.kids {
+			if !tc.spend(1) {
+				return
+			}
 			if k.name == "Compare" {
 				if ops := k.all("ScalarOperator"); len(ops) == 2 {
 					out = append(out, [2]*elem{ops[0], ops[1]})
@@ -637,10 +853,41 @@ func compares(pred *elem) [][2]*elem {
 	return out
 }
 
+// refBudget counts the entries of a statement's References and
+// ReferencedBy lists, and their JSON size, against
+// MaxExpressionReferences and MaxExpressionReferenceBytes.
+type refBudget struct {
+	entries, bytes int
+	size           map[string]int // JSON size of a name, plus its comma
+}
+
+// charge counts one entry naming name, before it is appended.
+func (b *refBudget) charge(name string) error {
+	n, ok := b.size[name]
+	if !ok {
+		enc, _ := json.Marshal(name)
+		n = len(enc) + 1
+		b.size[name] = n
+	}
+	if b.entries+1 > MaxExpressionReferences {
+		return overLimit("plan over the %d expression references per statement limit, refused", MaxExpressionReferences)
+	}
+	if b.bytes+n > MaxExpressionReferenceBytes {
+		return overLimit("plan over the 64 MiB expression references per statement limit (%d bytes of names), refused", MaxExpressionReferenceBytes)
+	}
+	b.entries++
+	b.bytes += n
+	return nil
+}
+
 // expressions fills the Expressions tab and the definitions used to map
 // join keys: every DefinedValue whose first column is computed (no table).
-func (tc *tabCtx) expressions() {
+// The references of a definition are its own: a RelOp nested in its scalar
+// operator is not searched. It refuses the statement past the expression
+// reference bounds.
+func (tc *tabCtx) expressions() error {
 	st := tc.st
+	budget := refBudget{size: map[string]int{}}
 	for _, n := range st.Nodes {
 		op := tc.op[n]
 		if op == nil {
@@ -657,7 +904,7 @@ func (tc *tabCtx) expressions() {
 			var used []*elem
 			if so != nil {
 				e.Text = so.str("ScalarString")
-				used = descendants(so, "ColumnReference")
+				used = ownDescendants(so, "ColumnReference")
 			} else {
 				var parts []string
 				for _, r := range refs[1:] {
@@ -675,6 +922,9 @@ func (tc *tabCtx) expressions() {
 				}
 				if c.table == "" && !strings.HasPrefix(c.column, "@") && !have[c.column] {
 					have[c.column] = true
+					if err := budget.charge(c.column); err != nil {
+						return err
+					}
 					e.References = append(e.References, c.column)
 				}
 			}
@@ -701,14 +951,19 @@ func (tc *tabCtx) expressions() {
 	for i := range st.Tabs.Expressions {
 		e := &st.Tabs.Expressions[i]
 		for name := range by[e.Name] {
+			if err := budget.charge(name); err != nil {
+				return err
+			}
 			e.ReferencedBy = append(e.ReferencedBy, name)
 		}
 		sort.Strings(e.ReferencedBy)
 	}
+	return nil
 }
 
 // queryColumns fills Query Columns: for each node reading a table, the
-// columns it outputs and those its predicates read.
+// columns it outputs and those its own predicates read (not those of an
+// operator nested in them).
 func (tc *tabCtx) queryColumns() {
 	for _, n := range tc.st.Nodes {
 		if !tc.reads(n) {
@@ -721,7 +976,7 @@ func (tc *tabCtx) queryColumns() {
 			refs = append(refs, dv.all("ColumnReference")...)
 		}
 		for _, k := range []string{"SeekPredicates", "Predicate"} {
-			refs = append(refs, descendants(op.child(k), "ColumnReference")...)
+			refs = append(refs, ownDescendants(op.child(k), "ColumnReference")...)
 		}
 		have := map[string]bool{}
 		for _, r := range refs {

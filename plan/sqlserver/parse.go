@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,7 +63,9 @@ func Read(r io.Reader, source string) (*plan.Plan, error) {
 		computeOutputSources(st, b.defines)
 		computeSelfTimes(st)
 		computeCosts(st)
-		computeTabs(st, b.qps[st])
+		if err := computeTabs(st, b.qps[st]); err != nil {
+			return nil, fmt.Errorf("%s: %w", source, err)
+		}
 		computeOverview(st)
 	}
 	return b.p, nil
@@ -985,6 +986,7 @@ var scanOps = map[string]string{"EQ": "=", "GE": ">=", "GT": ">", "LE": "<=", "L
 
 // seekPredicates formats a SeekPredicates element as SSMS shows it:
 // Seek Keys[1]: Prefix: col = Scalar Operator(expr), Start: ...
+// A RelOp nested in it is not searched: its keys are its own.
 func seekPredicates(sp *elem) string {
 	var keys []string
 	var collect func(*elem)
@@ -1029,7 +1031,10 @@ func seekPredicates(sp *elem) string {
 			return
 		}
 		for _, k := range e.kids {
-			collect(k)
+			// What a nested operator seeks belongs to it.
+			if k.name != "RelOp" {
+				collect(k)
+			}
 		}
 	}
 	collect(sp)
@@ -1061,47 +1066,61 @@ func busiestThread(ts []plan.ThreadCounters) *int {
 
 // computeOutputSources fills OutputSources: for each OutputList column of a
 // node, the operator below that produces it (spec 9.5 links the column to
-// it). defines holds, per node, the columns its DefinedValues define.
+// it). The column is followed down from the node through the children that
+// output it. It stops at an operator whose DefinedValues define it, which
+// is the source (-1 when it is the node itself, as a column redefined under
+// the same name is the node's own). Otherwise the source is the last
+// operator on that path: none of its children outputs the column, or more
+// than one does and the path cannot tell which (-1 when that is the node).
+// A child that does not output the column is never searched, so a column
+// is never linked into an unrelated branch. defines holds, per node, the columns its
+// DefinedValues define. Nodes are decided bottom-up (st.Nodes is in
+// pre-order, read backwards), each column of a node from its child's
+// decision for it, so the pass is linear in the OutputList entries.
 func computeOutputSources(st *plan.Statement, defines map[*plan.Node]map[string]bool) {
-	for _, n := range st.Nodes {
+	// arrive holds, for a node whose parent is not decided yet, the source
+	// of each of its columns as seen from above: itself when it defines
+	// the column or when the path down cannot go on, otherwise its child's.
+	arrive := map[*plan.Node]map[string]int{}
+	type outputBy struct {
+		child *plan.Node
+		count int
+	}
+	for i := len(st.Nodes) - 1; i >= 0; i-- {
+		n := st.Nodes[i]
+		by := map[string]outputBy{}
+		for _, c := range n.Children {
+			for _, col := range c.OutputList {
+				// A child listing a column twice outputs it once.
+				if e := by[col]; e.child != c {
+					by[col] = outputBy{c, e.count + 1}
+				}
+			}
+		}
 		n.OutputSources = make([]int, len(n.OutputList))
-		for i, col := range n.OutputList {
-			n.OutputSources[i] = outputSource(n, col, defines)
-		}
-	}
-}
-
-// outputSource follows col down from n through the children that output
-// it. It stops at an operator whose DefinedValues define col, which is the
-// source (-1 when it is n itself, as a column redefined under the same name
-// is n's own). Otherwise the source is the last operator on that path: none
-// of its children outputs col, or more than one does and the path cannot
-// tell which (-1 when that is n). A child that does not output col is never
-// searched, so a column is never linked into an unrelated branch.
-func outputSource(n *plan.Node, col string, defines map[*plan.Node]map[string]bool) int {
-	if defines[n][col] {
-		return -1
-	}
-	cur := n
-	for {
-		var next *plan.Node
-		found := 0
-		for _, c := range cur.Children {
-			if slices.Contains(c.OutputList, col) {
-				next = c
-				found++
+		mine := make(map[string]int, len(n.OutputList))
+		for k, col := range n.OutputList {
+			e := by[col]
+			switch {
+			case defines[n][col]:
+				// Redefined here: n's own, the source of its parent.
+				n.OutputSources[k] = -1
+				mine[col] = n.ID
+			case e.count == 1:
+				// Output by one child: the source is where the path
+				// from that child ends.
+				n.OutputSources[k] = arrive[e.child][col]
+				mine[col] = arrive[e.child][col]
+			default:
+				// No child or several: the path ends at n.
+				n.OutputSources[k] = -1
+				mine[col] = n.ID
 			}
 		}
-		if found != 1 {
-			if cur == n {
-				return -1
-			}
-			return cur.ID
+		for _, c := range n.Children {
+			delete(arrive, c)
 		}
-		if defines[next][col] {
-			return next.ID
-		}
-		cur = next
+		arrive[n] = mine
 	}
 }
 

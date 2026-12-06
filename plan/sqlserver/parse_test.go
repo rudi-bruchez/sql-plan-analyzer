@@ -9,11 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testplans"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 )
 
@@ -462,6 +465,26 @@ func TestOutputSourcesRedefined(t *testing.T) {
 	}
 }
 
+// outputSource runs computeOutputSources on the tree holding n and returns
+// the source it gives for col at n.
+func outputSource(n *plan.Node, col string, defines map[*plan.Node]map[string]bool) int {
+	root := n
+	for root.Parent != nil {
+		root = root.Parent
+	}
+	st := plan.NewStatement()
+	var walk func(*plan.Node)
+	walk = func(x *plan.Node) {
+		st.Nodes = append(st.Nodes, x)
+		for _, c := range x.Children {
+			walk(c)
+		}
+	}
+	walk(root)
+	computeOutputSources(st, defines)
+	return n.OutputSources[slices.Index(n.OutputList, col)]
+}
+
 // TestOutputSourceBranches: the search goes down only through children that
 // output the column. Tree: 0 outputs c, with children 1 (outputs c, child
 // 3, a read defining c) and 2 (does not output c, child 4, which does not
@@ -668,5 +691,172 @@ func TestOverviewCompilationNames(t *testing.T) {
 	tf := attrMap(readFile(t, testcorpus.Find(t, "issue_39.sqlplan")).Statements[0])
 	if tf["TraceFlags.Compile"] == "" || tf["TraceFlags.Runtime"] == "" {
 		t.Errorf("issue_39: trace flags compile %q, runtime %q", tf["TraceFlags.Compile"], tf["TraceFlags.Runtime"])
+	}
+}
+
+// outputSourceSlow is outputSource as it was in 1.0, a frozen 1.0 oracle:
+// TestHarmOutputSourcesUnchanged compares the memoized pass with it on the
+// corpus. Not to be edited to follow the new code.
+func outputSourceSlow(n *plan.Node, col string, defines map[*plan.Node]map[string]bool) int {
+	if defines[n][col] {
+		return -1
+	}
+	cur := n
+	for {
+		var next *plan.Node
+		found := 0
+		for _, c := range cur.Children {
+			if slices.Contains(c.OutputList, col) {
+				next = c
+				found++
+			}
+		}
+		if found != 1 {
+			if cur == n {
+				return -1
+			}
+			return cur.ID
+		}
+		if defines[next][col] {
+			return next.ID
+		}
+		cur = next
+	}
+}
+
+// buildOnly reads raw as Read does up to the builder, before any computed
+// pass, so that a test can run an oracle on the same model and elements.
+func buildOnly(t *testing.T, raw []byte) *builder {
+	t.Helper()
+	text, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := parseTree(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &builder{p: &plan.Plan{Engine: plan.EngineSQLServer, Statements: []*plan.Statement{}}, qps: map[*plan.Statement]*elem{}, defines: map[*plan.Node]map[string]bool{}}
+	b.build = root.str("Build")
+	for _, seq := range root.all("BatchSequence") {
+		for _, batch := range seq.all("Batch") {
+			for _, stmts := range batch.all("Statements") {
+				if err := b.statements(stmts, -1); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	return b
+}
+
+// TestHarmOutputSourcesWide: 480 nested Compute Scalars with the same
+// 2,000 columns each. The 1.0 pass followed every column down the whole
+// chain from every operator; the memoized one decides each (node, column)
+// once from its child's answer.
+func TestHarmOutputSourcesWide(t *testing.T) {
+	const levels, cols = 480, 2000
+	var list strings.Builder
+	list.WriteString("<OutputList>")
+	for c := 0; c < cols; c++ {
+		list.WriteString(`<ColumnReference Column="c` + strconv.Itoa(c) + `"/>`)
+	}
+	list.WriteString("</OutputList>")
+	var sb strings.Builder
+	for i := 0; i < levels; i++ {
+		sb.WriteString(`<RelOp NodeId="` + strconv.Itoa(i) + `" PhysicalOp="Compute Scalar" LogicalOp="Compute Scalar" EstimateRows="1">`)
+		sb.WriteString(list.String())
+		sb.WriteString("<ComputeScalar>")
+	}
+	sb.WriteString(strings.Repeat("</ComputeScalar></RelOp>", levels))
+	doc := testplans.Showplan(testplans.Stmt(sb.String()))
+	t.Logf("plan of %d bytes", len(doc))
+	var p *plan.Plan
+	var err error
+	testplans.WithinTime(t, 5*time.Second, func() { p, err = readPlan(doc) })
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	root := p.Statements[0].Nodes[0]
+	if len(root.OutputSources) != cols || root.OutputSources[0] != levels-1 || root.OutputSources[cols-1] != levels-1 {
+		t.Errorf("root sources %d long, first %v, want %d each from the leaf %d", len(root.OutputSources), root.OutputSources[:min(3, len(root.OutputSources))], cols, levels-1)
+	}
+}
+
+// TestHarmOutputSourcesUnchanged: on every corpus plan, the OutputSources
+// Read gives are those of the 1.0 function.
+func TestHarmOutputSourcesUnchanged(t *testing.T) {
+	compared := 0
+	for _, f := range testcorpus.Files(t) {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := Read(bytes.NewReader(raw), f)
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		b := buildOnly(t, raw)
+		if len(b.p.Statements) != len(p.Statements) {
+			t.Fatalf("%s: %d statements, oracle %d", f, len(p.Statements), len(b.p.Statements))
+		}
+		for i, st := range b.p.Statements {
+			for j, n := range st.Nodes {
+				got := p.Statements[i].Nodes[j].OutputSources
+				for k, col := range n.OutputList {
+					want := outputSourceSlow(n, col, b.defines)
+					if k >= len(got) || got[k] != want {
+						t.Errorf("%s: statement %d node %d column %s: source %v, 1.0 gives %d", f, i, n.ID, col, got, want)
+						break
+					}
+					compared++
+				}
+			}
+		}
+	}
+	t.Logf("%d column sources compared", compared)
+}
+
+// TestHarmSeekPredicatesOwn: in the nested-seek plan each Index Seek holds
+// the next as the only child of its SeekPredicates; a seek predicate is the
+// operator's own keys, not those of the operators nested in it (1.0 gave
+// every operator of a chain the leaf's 10 KiB key: 73 MiB of text).
+func TestHarmSeekPredicatesOwn(t *testing.T) {
+	doc := testplans.NestedSeekPlan(30, 300, testplans.NestedSeekLeafKey())
+	t.Logf("plan of %d bytes", len(doc))
+	var p *plan.Plan
+	var err error
+	testplans.WithinTime(t, 2*time.Second, func() { p, err = readPlan(doc) })
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	own := "Seek Keys[1]: Prefix: [t].[c] = Scalar Operator(" + strings.Repeat("[t].[c]=1,", 1024) + ")"
+	total, seeks := 0, 0
+	for _, n := range p.Statements[0].Nodes {
+		if n.PhysicalOp != "Index Seek" {
+			continue
+		}
+		seeks++
+		var raws []string
+		for _, pr := range n.Predicates {
+			if pr.Kind == "seek" {
+				raws = append(raws, pr.Raw)
+				total += len(pr.Raw)
+			}
+		}
+		want := 0
+		if len(n.Children) == 0 {
+			want = 1
+		}
+		if len(raws) != want || (want == 1 && raws[0] != own) {
+			t.Errorf("node %d (%d children): %d seek predicates of %d bytes, want %d, its own key only", n.ID, len(n.Children), len(raws), len(strings.Join(raws, "")), want)
+			break
+		}
+	}
+	if seeks != 9000 {
+		t.Errorf("%d Index Seeks, want 9000", seeks)
+	}
+	if total >= 1<<20 {
+		t.Errorf("seek predicates hold %d bytes in all, want under 1 MiB", total)
 	}
 }

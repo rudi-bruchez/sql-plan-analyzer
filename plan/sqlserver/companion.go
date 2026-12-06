@@ -1,6 +1,7 @@
 package sqlserver
 
 import (
+	"math"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -30,9 +31,16 @@ type CompanionResult struct {
 // the previous match, on normalized texts. An auto-parameterized statement
 // is not searched: SQL Server rewrote its text. A statement not found keeps
 // the plan's text and the next search still starts after the last match.
+// The searches share CompanionScanBudget: once it is spent, the remaining
+// statements are not found. A companion longer than math.MaxInt32 bytes
+// (positions are kept as int32) leaves the plan unchanged.
 func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult {
+	if len(sqlText) > math.MaxInt32 {
+		return nil
+	}
 	p.CompanionText = sqlText
 	c := normalize(sqlText)
+	scan := &scanBudget{left: CompanionScanBudget}
 	type hit struct {
 		st         *plan.Statement
 		start, end int // in c.text
@@ -53,13 +61,17 @@ func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult {
 		if needle == "" {
 			continue
 		}
+		if scan.left <= 0 {
+			res = append(res, CompanionResult{st.Index, CompanionNotFound})
+			continue
+		}
 		// A complete text matches only a whole statement of the companion:
 		// an occurrence that continues past it is another statement. A
 		// truncated text matches its first occurrence, as a prefix.
 		start := -1
 		if !st.TextTruncated {
-			start = wholeOccurrence(c, sqlText, needle, cursor)
-		} else if k := strings.Index(c.text[cursor:], needle); k >= 0 {
+			start = wholeOccurrence(c, sqlText, needle, cursor, scan)
+		} else if k := scan.index(c.text[cursor:], needle); k >= 0 {
 			start = cursor + k
 		}
 		if start < 0 {
@@ -77,7 +89,7 @@ func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult {
 	for i, h := range hits {
 		if !h.truncated {
 			h.st.Text = sqlText[c.pos[h.start]:c.end[h.end-1]]
-			h.st.TextOffset = c.pos[h.start]
+			h.st.TextOffset = int(c.pos[h.start])
 			h.st.TextSource = "companion"
 			continue
 		}
@@ -93,20 +105,40 @@ func ApplyCompanion(p *plan.Plan, sqlText string) []CompanionResult {
 			}
 		}
 		h.st.Text = sqlText[c.pos[h.start]:c.end[stop-1]]
-		h.st.TextOffset = c.pos[h.start]
+		h.st.TextOffset = int(c.pos[h.start])
 		h.st.TextSource = "companion"
 		h.st.TextTruncated = false
 	}
 	return res
 }
 
+// scanBudget is what is left of CompanionScanBudget.
+type scanBudget struct{ left int64 }
+
+// index is strings.Index charged with what it scans: up to the end of the
+// match, or the whole of s when there is none, and never less than 64
+// bytes, since a near miss every few bytes makes calls, not bytes, the
+// cost. It returns -1 without searching once the budget is spent.
+func (b *scanBudget) index(s, needle string) int {
+	if b.left <= 0 {
+		return -1
+	}
+	k := strings.Index(s, needle)
+	cost := int64(len(s))
+	if k >= 0 {
+		cost = int64(k + len(needle))
+	}
+	b.left -= max(cost, 64)
+	return k
+}
+
 // wholeOccurrence returns the first occurrence of needle in c.text at or
 // after from that is a whole statement: followed by a separator, the end of
 // the text, or the start of another statement. It returns -1 when there is
-// none.
-func wholeOccurrence(c normalized, src, needle string, from int) int {
+// none or when the scan budget runs out.
+func wholeOccurrence(c normalized, src, needle string, from int, scan *scanBudget) int {
 	for from <= len(c.text) {
-		k := strings.Index(c.text[from:], needle)
+		k := scan.index(c.text[from:], needle)
 		if k < 0 {
 			return -1
 		}
@@ -142,7 +174,7 @@ func statementStart(c normalized, src string, e int) bool {
 	if c.lit[e] || c.end[e-1] >= c.pos[e] {
 		return false
 	}
-	w := c.pos[e]
+	w := int(c.pos[e])
 	j := w
 	for j < len(src) && isIdentByte(src[j]) {
 		j++
@@ -197,25 +229,26 @@ func trimSeparators(t string, lit []bool) (string, []bool) {
 }
 
 // normalized is a normalized text with, for each of its bytes, the range of
-// the source it comes from, whether it is inside a literal or a quoted
-// identifier, and whether it is a statement separator.
+// the source it comes from (int32: ApplyCompanion refuses a text longer
+// than that, and the positions take half the memory), whether it is inside
+// a literal or a quoted identifier, and whether it is a statement separator.
 type normalized struct {
 	text     string
-	pos, end []int
+	pos, end []int32
 	lit, sep []bool
 }
 
 type normBuilder struct {
 	b        strings.Builder
-	pos, end []int
+	pos, end []int32
 	lit, sep []bool
 }
 
 func (nb *normBuilder) add(s string, from, to int, lit, sep bool) {
 	nb.b.WriteString(s)
 	for range len(s) {
-		nb.pos = append(nb.pos, from)
-		nb.end = append(nb.end, to)
+		nb.pos = append(nb.pos, int32(from))
+		nb.end = append(nb.end, int32(to))
 		nb.lit = append(nb.lit, lit)
 		nb.sep = append(nb.sep, sep)
 	}

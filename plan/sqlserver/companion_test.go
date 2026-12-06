@@ -1,11 +1,15 @@
 package sqlserver
 
 import (
+	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testcorpus"
+	"github.com/rudi-bruchez/sql-plan-analyzer/internal/testplans"
 	"github.com/rudi-bruchez/sql-plan-analyzer/plan"
 )
 
@@ -198,5 +202,71 @@ func TestCompanionParameterList(t *testing.T) {
 	s, got := matchOne("(@1 int)SELECT a FROM t WHERE b = @1", "SELECT a FROM t WHERE b = @1;\n")
 	if s != "matched" || got != "SELECT a FROM t WHERE b = @1" {
 		t.Errorf("got %s %q, want matched without the parameter list", s, got)
+	}
+}
+
+// TestHarmCompanionBudget: 15,000 statements whose text occurs 50,000 times
+// in the companion, never as a whole statement. 1.0 tried every occurrence
+// for every statement; the scan budget stops the matching.
+func TestHarmCompanionBudget(t *testing.T) {
+	texts := make([]string, 15000)
+	for i := range texts {
+		texts[i] = "SELECT 1"
+	}
+	p := textPlan(texts...)
+	companion := strings.Repeat("SELECT 1x ", 50000)
+	var res []CompanionResult
+	testplans.WithinTime(t, 6*time.Second, func() { res = ApplyCompanion(p, companion) })
+	for i := range texts {
+		if s := statusOf(res, i); s != CompanionNotFound {
+			t.Fatalf("statement %d: %q, want %q", i, s, CompanionNotFound)
+		}
+	}
+}
+
+// selectScript gives n distinct SELECT statements of about 107 bytes, each
+// ended by ";\n".
+func selectScript(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("SELECT c1, c2, c3, c4 FROM dbo.Orders%d WHERE OrderID = %d AND Status > 0 ORDER BY c1, c2 DESC, c3, c4", i, i)
+	}
+	return out
+}
+
+// TestHarmCompanionUnmatched: a script of 5,000 SELECTs and a plan holding
+// them interleaved with 5,000 statements absent from it (a procedure's,
+// say): each absent one scans the rest of the script, within the budget,
+// and every SELECT is matched.
+func TestHarmCompanionUnmatched(t *testing.T) {
+	sel := selectScript(5000)
+	script := strings.Join(sel, ";\n") + ";\n"
+	t.Logf("script of %d bytes", len(script))
+	var texts []string
+	for i, s := range sel {
+		texts = append(texts, s, fmt.Sprintf("UPDATE dbo.Absent%d SET x = %d", i, i))
+	}
+	p := textPlan(texts...)
+	res := ApplyCompanion(p, script)
+	for i := 0; i < len(texts); i += 2 {
+		if s := statusOf(res, i); s != CompanionMatched {
+			t.Fatalf("SELECT %d: %q, want %q", i/2, s, CompanionMatched)
+		}
+	}
+}
+
+// TestHarmCompanionLongScript: 5,000 distinct statements matched in order
+// spend about the script's length once.
+func TestHarmCompanionLongScript(t *testing.T) {
+	texts := make([]string, 5000)
+	for i := range texts {
+		texts[i] = "SELECT " + strconv.Itoa(i)
+	}
+	p := textPlan(texts...)
+	res := ApplyCompanion(p, strings.Join(texts, ";\n"))
+	for i := range texts {
+		if s := statusOf(res, i); s != CompanionMatched {
+			t.Fatalf("statement %d: %q, want %q", i, s, CompanionMatched)
+		}
 	}
 }

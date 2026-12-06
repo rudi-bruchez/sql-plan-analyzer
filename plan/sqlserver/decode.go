@@ -71,6 +71,58 @@ const (
 	MaxNameLength = 1_024
 )
 
+// Bounds on the work and output of the passes that run after the tree is
+// read. Each is far above what the corpus needs, so that a real plan never
+// meets one, while a crafted plan of a few MB cannot make a pass run for
+// minutes or produce hundreds of MB.
+const (
+	// MaxCompanionBytes is the largest companion .sql file read. Corpus
+	// companions and real scripts are a few hundred KB; 16 MiB holds four
+	// statements of MaxAttributeValue.
+	MaxCompanionBytes = 16 << 20
+	// CompanionScanBudget is the number of bytes ApplyCompanion may let
+	// strings.Index scan, at least 64 per call: about 2 s at 2 GB/s. A
+	// script matched in order spends about its own length once; a
+	// legitimate 534 KB script of 5,000 statements beside 5,000 procedure
+	// statements absent from it was charged about 1.1 GB. Past it, the
+	// remaining statements are not found and keep the plan's text.
+	CompanionScanBudget = 4 << 30
+	// MaxJoinWork is the number of units of work the join tab may spend on
+	// one statement: classes compared and ancestor steps when naming
+	// instances, candidate readers, columns compared, and nodes and
+	// elements visited for nested loops. Corpus maximum: see
+	// TestHarmJoinUnchanged, under a tenth of it. Past it, a reader starts
+	// its own class, a key resolves to no instance and a nested loops join
+	// gets no edges.
+	MaxJoinWork = 10_000_000
+	// MaxJoinEdges is the number of join edges kept per statement; the
+	// corpus has at most a few dozen.
+	MaxJoinEdges = 100_000
+	// MaxExpressionReferences is the number of entries in all the
+	// References and ReferencedBy lists of one statement's Expressions tab.
+	// Each entry is a 16-byte string header over a shared name, so the count
+	// bounds the memory held. Corpus maximum 135 (batch_hash_table_build);
+	// the expression plan of 1,500 (2,250,000 entries) stays under it.
+	MaxExpressionReferences = 3_000_000
+	// MaxExpressionReferenceBytes is the JSON size of those entries, each
+	// name as encoding/json writes it (quotes and escapes included) plus a
+	// comma, which the count alone does not bound when names are long.
+	// Corpus maximum 1,488 bytes.
+	MaxExpressionReferenceBytes = 64 << 20
+	// MaxFormattedPredicate is the length in bytes of the longest predicate
+	// FormatPredicate formats; a longer one is shown as written. Corpus
+	// maximum 3,999.
+	MaxFormattedPredicate = 64 << 10
+	// MaxPredicateIndent is the number of parenthesis levels a formatted
+	// predicate indents; deeper ones are written at that level. Without it
+	// 32 levels measured a formatted text ten times the raw one.
+	MaxPredicateIndent = 32
+)
+
+// ErrCompanionLimit is the refusal of a companion file over
+// MaxCompanionBytes; it wraps ErrLimit.
+var ErrCompanionLimit error = &limitError{msg: "companion file over the 16 MiB limit, refused"}
+
 var prolog = regexp.MustCompile(`(?s)^\s*<\?xml.*?\?>`)
 
 // Decode returns the plan as UTF-8 XML without its prolog. The encoding is
