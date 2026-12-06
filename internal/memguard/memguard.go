@@ -115,9 +115,9 @@ func Current() string {
 	return current
 }
 
-// formatSize writes n bytes in GiB when it is a whole number of them, in
-// MiB otherwise.
-func formatSize(n uint64) string {
+// FormatSize writes n bytes in GiB when it is a whole number of them, in
+// MiB otherwise ("3 GiB", "64 MiB").
+func FormatSize(n uint64) string {
 	if n%(1<<30) == 0 {
 		return fmt.Sprintf("%d GiB", n>>30)
 	}
@@ -153,7 +153,7 @@ func Start(c uint64, exit func(msg string)) (stop func()) {
 			}
 			if v := Sample(); v > c && !fired {
 				fired = true
-				exit("memory ceiling of " + formatSize(c) + " passed while " + Current() + ": the plan is refused and the tool stops")
+				exit("memory ceiling of " + FormatSize(c) + " passed while " + Current() + ": the plan is refused and the tool stops")
 			}
 		}
 	}()

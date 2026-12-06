@@ -78,8 +78,8 @@ func ceilingFromEnv(getenv func(string) string, warn io.Writer) uint64 {
 	}
 	mb, err := strconv.ParseUint(v, 10, 64)
 	if err != nil || mb < MinCeilingMB || mb > MaxCeilingMB {
-		fmt.Fprintf(warn, "%s=%q ignored: want an integer from %d to %d (MiB); the ceiling stays %d MiB\n",
-			ceilingEnv, v, MinCeilingMB, MaxCeilingMB, uint64(memguard.MemoryCeiling)>>20)
+		fmt.Fprintf(warn, "%s=%q ignored: want an integer from %d to %d (MiB); the ceiling stays %s\n",
+			ceilingEnv, v, MinCeilingMB, MaxCeilingMB, memguard.FormatSize(memguard.MemoryCeiling))
 		return memguard.MemoryCeiling
 	}
 	return mb << 20

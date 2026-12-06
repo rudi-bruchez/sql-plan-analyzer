@@ -47,16 +47,16 @@ func ceilingPlan(t *testing.T, dir string) string {
 <Concat>
 `)
 	for i := 1; i <= scans; i++ {
-		fmt.Fprintf(&b, `<RelOp NodeId="%d" PhysicalOp="Table Scan" LogicalOp="Table Scan" EstimateRows="1" EstimateIO="0.003" EstimateCPU="0.0001" AvgRowSize="11" EstimatedTotalSubtreeCost="0.003" TableCardinality="1" Parallel="1" EstimateRebinds="0" EstimateRewinds="0">`, i)
+		fmt.Fprintf(&b, `<RelOp NodeId="%d" PhysicalOp="Table Scan" LogicalOp="Table Scan" EstimateRows="1">`, i)
 		b.WriteString("<OutputList>")
 		for c := range 4 {
-			fmt.Fprintf(&b, `<ColumnReference Database="[db]" Schema="[dbo]" Table="[t]" Column="c%d"/>`, c)
+			fmt.Fprintf(&b, `<ColumnReference Column="c%d"/>`, c)
 		}
 		b.WriteString("</OutputList><RunTimeInformation>")
 		for th := range 16 {
-			fmt.Fprintf(&b, `<RunTimeCountersPerThread Thread="%d" ActualRows="%d" ActualEndOfScans="1" ActualExecutions="1" ActualElapsedms="%d" ActualCPUms="%d"/>`, th, i, th, th)
+			fmt.Fprintf(&b, `<RunTimeCountersPerThread Thread="%d" ActualRows="%d" ActualExecutions="1" ActualElapsedms="%d" ActualCPUms="%d"/>`, th, i, th, th)
 		}
-		b.WriteString(`</RunTimeInformation><TableScan Ordered="0" ForcedIndex="0" ForceScan="0" NoExpandHint="0"><DefinedValues><DefinedValue><ColumnReference Database="[db]" Schema="[dbo]" Table="[t]" Column="c0"/></DefinedValue></DefinedValues><Object Database="[db]" Schema="[dbo]" Table="[t]" IndexKind="Heap"/></TableScan></RelOp>
+		b.WriteString(`</RunTimeInformation><TableScan><Object Table="[t]"/></TableScan></RelOp>
 `)
 	}
 	b.WriteString("</Concat></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>\n")
