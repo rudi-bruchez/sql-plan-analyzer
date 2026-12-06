@@ -90,13 +90,15 @@ const (
 	// MaxJoinWork is the number of units of work the join tab may spend on
 	// one statement: classes compared and ancestor steps when naming
 	// instances, candidate readers, columns compared, and nodes and
-	// elements visited for nested loops. Corpus maximum: see
-	// TestHarmJoinUnchanged, under a tenth of it. Past it, a reader starts
+	// elements visited for nested loops. Corpus maximum 378 units in one
+	// statement (TestHarmJoinUnchanged checks it stays under a tenth of
+	// the budget); a balanced tree of 8,192 scans of one table needs
+	// hundreds of millions. Past it, a reader starts
 	// its own class, a key resolves to no instance and a nested loops join
 	// gets no edges.
 	MaxJoinWork = 10_000_000
-	// MaxJoinEdges is the number of join edges kept per statement; the
-	// corpus has at most a few dozen.
+	// MaxJoinEdges is the number of join edges kept per statement. Corpus
+	// maximum 16.
 	MaxJoinEdges = 100_000
 	// MaxExpressionReferences is the number of entries in all the
 	// References and ReferencedBy lists of one statement's Expressions tab.
@@ -111,7 +113,7 @@ const (
 	MaxExpressionReferenceBytes = 64 << 20
 	// MaxFormattedPredicate is the length in bytes of the longest predicate
 	// FormatPredicate formats; a longer one is shown as written. Corpus
-	// maximum 3,999.
+	// maximum 623 bytes of raw predicate (3,999 for any attribute value).
 	MaxFormattedPredicate = 64 << 10
 	// MaxPredicateIndent is the number of parenthesis levels a formatted
 	// predicate indents; deeper ones are written at that level. Without it
